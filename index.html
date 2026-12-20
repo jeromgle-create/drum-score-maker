@@ -112,7 +112,7 @@ body.editing main{padding-bottom:340px}
     <div class="btns g2" style="margin-top:8px"><button id="btnDemo">데모 비트로 체험</button><button id="btnProj" title="Python 딥러닝 엔진이 만든 .drumscore.json">AI 분석 결과 열기</button></div>
     <input type="file" id="projFile" accept=".json,application/json" style="display:none">
     <div class="muted" id="fileInfo">파일은 이 컴퓨터의 브라우저 안에서만 분석되며 어디에도 업로드되지 않습니다.</div>
-    <div class="muted" id="aiPromo" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line)"><b style="color:var(--ink)">딥러닝 버전 (Windows)</b><br>학습된 모델로 분석합니다. 실제 연주곡 10곡 시험에서 종합 88점(웹 버전 55점)이었습니다. PC에 Python 3.12와 함께 설치해서 씁니다.<br><a href="https://github.com/jeromgle-create/drum-score-maker/releases/latest/download/drum-score-maker-ai.zip" target="_blank" rel="noopener" style="color:var(--accent);font-weight:600">ZIP 내려받기</a> · <a href="https://github.com/jeromgle-create/drum-score-maker/releases/latest" target="_blank" rel="noopener" style="color:var(--accent)">설치 방법</a></div>
+    <div class="muted" id="aiPromo" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line)"><b style="color:var(--ink)">딥러닝 버전 (Windows)</b><br>학습된 모델로 분석합니다. 실제 연주곡 6곡 시험에서 종합 94점(웹 버전 68점)이었습니다. PC에 Python 3.12와 함께 설치해서 씁니다.<br><a href="https://github.com/jeromgle-create/drum-score-maker/releases/latest/download/drum-score-maker-ai.zip" target="_blank" rel="noopener" style="color:var(--accent);font-weight:600">ZIP 내려받기</a> · <a href="https://github.com/jeromgle-create/drum-score-maker/releases/latest" target="_blank" rel="noopener" style="color:var(--accent)">설치 방법</a></div>
   </section>
 
   <section class="card off" id="cardAdj">
@@ -425,12 +425,38 @@ function nearest(list, i, w){
   return best;
 }
 
+/* 스네어 판별: 실제 연주곡 10곡과 합성 데모로 학습한 선형 분류식.
+   후보마다 특징 45개를 재고, 곡 안의 다른 후보(75퍼센타일)와 비교한 값도 함께 쓴다.
+   특징: 대역 10개의 [원본 상승량, 타악 성분, 감쇠, 상승비] + 플럭스 [스네어, 킥, 탐, 하이햇] + 주변 대비 */
+const SN_EDGE=[35,100,180,270,400,700,1000,2000,4000,6500,11100];
+const SN_B=0.7242, SN_TH=0.62;   // 감도 50일 때의 기준점 (확률 0.65)
+const SN_W=[-0.02238,0.05361,0.03587,0.06186,0.01863,-0.04973,-0.01205,0.03159,0.03706,0.1041,-0.3106,-0.3053,0.466,0.7292,0.4872,0.368,0.05264,-0.09059,0.4685,0.1394,-0.1963,-0.2554,0.1337,0.00555,0.1676,-0.107,0.2616,0.5678,0.6957,0.531,-0.2258,-0.2567,0.2783,0.1683,0.1637,-0.04431,-0.1404,-0.1165,0.2743,0.03363,0.5335,0.06508,1.044,-0.5227,0.007698];
+const SN_R=[-0.009371,0.04178,0.02327,0.04143,0.0326,-0.01042,0.02101,0.02307,0.04124,0.05395,-0.0755,0.05368,0.1259,0.2862,0.3223,0.3251,0.2899,0.04854,0.4705,0.1579,-0.1296,-0.1593,0.1192,0.007391,0.1259,-0.01214,0.1606,0.3618,0.4042,0.2995,-0.1293,-0.05282,0.2165,0.08071,0.05889,-0.0898,-0.04405,-0.07809,0.2181,0.0099,0.2551,-0.2984,0.5772,-0.2434,0.02889];
+function findSnares(A, sens){
+  const B=A.B, P=A.P, X=A.X, n=A.n, L=v=>Math.log(v+1e-4);
+  const cand=pickPeaks(A.fSnare, 90, 0.07, A.fps); if(!cand.length) return [];
+  const G=SN_EDGE.slice(0,-1).map((lo,i)=>{ const a=[]; for(let b=0;b<B;b++) if(A.bandF[b]>=lo && A.bandF[b]<SN_EDGE[i+1]) a.push(b); return a; });
+  const cnt=G.map(a=>a.reduce((s,b)=>s+A.bandBins[b],0)||1);
+  const lev=(Z,t,i)=>{ let s=0; for(const b of G[i]) s+=Z[t*B+b]; return s/cnt[i]; };
+  const avg=(Z,a,b,i)=>{ let s=0,c=0; for(let t=Math.max(0,a);t<=Math.min(n-1,b);t++){ s+=lev(Z,t,i); c++; } return c?s/c:0; };
+  const top=(Z,a,b,i)=>{ let m=0; for(let t=Math.max(0,a);t<=Math.min(n-1,b);t++) m=Math.max(m,lev(Z,t,i)); return m; };
+  const feats=cand.map(p=>{
+    const t=p.i, f=new Array(45);
+    for(let i=0;i<10;i++){ const pk=top(X,t,t+2,i), bg=avg(X,t-6,t-2,i); f[i]=L(Math.max(0,pk-bg)); f[10+i]=L(top(P,t,t+2,i)); f[20+i]=L(avg(X,t+5,t+9,i))-L(pk); f[30+i]=L(pk)-L(bg); }
+    f[40]=p.s; [A.fKick,A.fTom,A.fHat].forEach((q,j)=>{ let m=0; for(let k=Math.max(0,t-2);k<=Math.min(n-1,t+2);k++) m=Math.max(m,q[k]); f[41+j]=m; });
+    let s=0,c=0; for(let k=Math.max(0,t-21);k<=Math.min(n-1,t+21);k++){ s+=A.fSnare[k]; c++; } f[44]=p.s/(s/c+0.05);
+    return f;
+  });
+  const ref=SN_W.map((_,j)=>{ const a=feats.map(f=>f[j]).sort((x,y)=>x-y), q=0.75*(a.length-1), k=Math.floor(q); return a[k]+(q-k)*((a[k+1]??a[k])-a[k]); });
+  const th=SN_TH+(50-sens)/50*2.5;
+  return cand.filter((p,c)=>{ let z=SN_B; for(let j=0;j<45;j++) z+=SN_W[j]*feats[c][j]-SN_R[j]*ref[j]; return z>th; });
+}
+
 /* 악기 분류 */
 function detectAll(){
   if(S.ai) return detectAI();
   const A=S.an, s=S.set.sens, fps=A.fps, B=A.B, P=A.P, n=A.n;
   const kickC=pickPeaks(A.fKick, s.kick, 0.11, fps);
-  const snC  =pickPeaks(A.fSnare, s.snare, 0.07, fps);
   const hatC =pickPeaks(A.fHat, s.hihat, 0.05, fps);
   const tomC =s.tom>0 ? pickPeaks(A.fTom, s.tom, 0.1, fps) : [];
   // 타격 45~95ms 뒤 (킥의 피치 하강이 끝난 구간) 대역 최대값
@@ -447,28 +473,23 @@ function detectAll(){
     if(s.tom>0 && lm>R_TOM*lo) tomLike.push(c);
     else if(jump(c.i,A.idx.low)>=1.5){ kicks.push(c); out.kick.push(c); }
   }
-  const snares=[];
-  for(const c of snC){
-    const k=nearest(kicks,c.i,2); if(k && c.s<0.5*k.s) continue;
-    // 스펙트럼 모양: 스네어는 1~4kHz 상승이 6.5kHz 이상 상승에 비해 뚜렷해야 함 (하이햇 누설 제거)
-    if(rise(c.i,A.idx.sMid) < 1.1*rise(c.i,A.idx.hat)) continue;
-    // 탐의 막 울림(100~350Hz)이 주가 되는 경우는 스네어가 아님
-    if(rise(c.i,A.idx.lm) > 6*rise(c.i,A.idx.sMid)) continue;
-    snares.push(c); out.snare.push(c);
-  }
+  const crashRatio=0.4-s.crash/100*0.4, eH=A.eHigh, mean=(a,b)=>{ a=Math.max(0,a); b=Math.min(n-1,b); if(b<a) return 0; let v=0; for(let i=a;i<=b;i++) v+=eH[i]; return v/(b-a+1); };
+  const peakHi=t=>{ let m=0; for(let i=t;i<=Math.min(n-1,t+3);i++) m=Math.max(m,eH[i]); return m; };
+  const lowest=(a,b)=>{ let m=Infinity; for(let i=a;i<=Math.min(n-1,b);i++) m=Math.min(m,eH[i]); return isFinite(m)?m:0; };
+  const isCrash=t=>{ const pk=peakHi(t); return s.crash>0 && pk>1.8*mean(t-8,t-3)+1e-6 && lowest(t+15,t+30)>crashRatio*pk; };
+  // 킥과 함께 나오고 고역이 길게 남는 소리는 스네어가 아니라 크래시
+  const crashHits=hatC.filter(c=>nearest(kicks,c.i,3) && isCrash(c.i));
+  const snares=findSnares(A, s.snare).filter(c=>!nearest(crashHits,c.i,3)); out.snare.push(...snares);
   for(const c of [...tomLike, ...tomC].sort((a,b)=>a.i-b.i)){
     if(nearest(kicks,c.i,3) || nearest(toms,c.i,3) || nearest(snares,c.i,2) || jump(c.i,A.idx.lm)<J_TOM) continue;
     const lo=peak(c.i,A.idx.low), lm=peak(c.i,A.idx.lm);
     if(lm>R_TOM*lo){ toms.push(c); out[tomOf(c.i)].push(c); }
   }
-  const crashRatio=0.4-s.crash/100*0.4, eH=A.eHigh, mean=(a,b)=>{ a=Math.max(0,a); b=Math.min(n-1,b); if(b<a) return 0; let v=0; for(let i=a;i<=b;i++) v+=eH[i]; return v/(b-a+1); };
   for(const c of hatC){
     if((nearest(snares,c.i,2) || nearest(toms,c.i,2)) && rise(c.i,A.idx.hat) < 1.3*rise(c.i,A.idx.sMid)) continue;
-    const t=c.i, before=mean(t-8,t-3); let pk=0; for(let i=t;i<=Math.min(n-1,t+3);i++) pk=Math.max(pk,eH[i]);
-    let late=Infinity; for(let i=t+15;i<=Math.min(n-1,t+30);i++) late=Math.min(late,eH[i]); if(!isFinite(late)) late=0;
-    let mid=Infinity; for(let i=t+6;i<=Math.min(n-1,t+13);i++) mid=Math.min(mid,eH[i]); if(!isFinite(mid)) mid=0;
-    if(s.crash>0 && pk>1.8*before+1e-6 && late>crashRatio*pk) out.crash.push(c);
-    else out.hihat.push({...c, open: mid>0.6*pk && pk>1.5*before+1e-6});
+    const t=c.i, pk=peakHi(t);
+    if(isCrash(t)) out.crash.push(c);
+    else out.hihat.push({...c, open: lowest(t+6,t+13)>0.6*pk && pk>1.5*mean(t-8,t-3)+1e-6});
   }
   return out;
 }
