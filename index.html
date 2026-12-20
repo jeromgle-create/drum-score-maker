@@ -125,6 +125,8 @@ body.editing main{padding-bottom:340px}
     <div class="sl"><span>하이햇</span><input type="range" min="0" max="100" data-sens="hihat"><b></b></div>
     <div class="sl"><span>탐</span><input type="range" min="0" max="100" data-sens="tom"><b></b></div>
     <div class="sl"><span id="lblCrash">크래시</span><input type="range" min="0" max="100" data-sens="crash"><b></b></div>
+    <div class="row" id="rowRhythm"><label>리듬 심벌</label><select id="rhythm"><option value="hihat">하이햇</option><option value="ride">라이드</option></select></div>
+    <div class="muted" id="rhythmNote" style="margin:-2px 0 8px">재즈처럼 라이드로 리듬을 치는 곡은 라이드를 고르세요. 웹 버전은 둘을 자동으로 구분하지 못합니다.</div>
     <button class="primary wide" id="btnRedetect">감도 적용 · 다시 채보</button>
     <details>
       <summary>악기 일괄 바꾸기</summary>
@@ -229,7 +231,7 @@ const S = {
   audio:null, name:'', an:null, det:null, bpm:120, beats:null,
   hits:null, totalSteps:0, offset:0, mStart:0, mCount:0,
   edited:false, sel:-1, clip:null, isDemo:false, truth:null, layout:null, view:null, mTimes:null,
-  set:{ sens:{kick:55, snare:50, hihat:50, tom:35, crash:45}, perLine:4, repeat:false, legend:true, title:'' }
+  set:{ sens:{kick:55, snare:50, hihat:50, tom:35, crash:45}, perLine:4, repeat:false, legend:true, title:'', rhythm:'hihat' }
 };
 
 /* ---------------- 공통 유틸 ---------------- */
@@ -491,6 +493,8 @@ function detectAll(){
     if(isCrash(t)) out.crash.push(c);
     else out.hihat.push({...c, open: lowest(t+6,t+13)>0.6*pk && pk>1.5*mean(t-8,t-3)+1e-6});
   }
+  // 라이드와 하이햇은 타격별로 구분되지 않아(실제 곡 시험) 곡 단위로 사용자가 고른다
+  if(S.set.rhythm==='ride'){ out.ride=out.hihat; out.hihat=[]; }
   return out;
 }
 
@@ -561,8 +565,8 @@ function buildHits(){
   S.hits=new Uint8Array(S.totalSteps*NI);
   const A=S.an, put=(id,list)=>{ const k=IX[id]; for(const c of list){ const G=timeToStep(c.t!=null?c.t:A.ft(c.f)); if(G<0||G>=S.totalSteps) continue; const v=(id==='hihat'&&c.open)?2:1; S.hits[G*NI+k]=Math.max(S.hits[G*NI+k],v); } };
   for(const id of ['kick','snare','hihat','crash','ride','tom1','tom2','tom3']) if(S.det[id]) put(id, S.det[id]);
-  const h=S.hits, H=IX.hihat, at=G=>(G>=0&&G<S.totalSteps)?h[G*NI+H]:0;
-  // 스네어에 가려진 하이햇 보정: 앞뒤가 일정한 8분/16분 하이햇 패턴이면 채움
+  const h=S.hits, H=!S.ai&&S.set.rhythm==='ride'?IX.ride:IX.hihat, at=G=>(G>=0&&G<S.totalSteps)?h[G*NI+H]:0;
+  // 스네어에 가려진 하이햇(또는 라이드) 보정: 앞뒤가 일정한 8분/16분 하이햇 패턴이면 채움
   for(let G=0;G<S.totalSteps;G++){
     if(S.ai) break;   // 딥러닝 모델은 스네어와 겹친 하이햇도 직접 검출하므로 보정하지 않음
     if(!h[G*NI+IX.snare] || h[G*NI+H] || h[G*NI+IX.crash]) continue;
@@ -1099,6 +1103,7 @@ async function runAnalysis(){
 }
 function setModeUI(){
   $('#lblCrash').textContent=S.ai?'심벌':'크래시';
+  $('#rowRhythm').style.display=$('#rhythmNote').style.display=S.ai?'none':''; $('#rhythm').value=S.set.rhythm;
   document.querySelectorAll('[data-sens]').forEach(r=>{ r.value=S.set.sens[r.dataset.sens]; r.nextElementSibling.textContent=r.value; });
 }
 function finishAnalysis(){
@@ -1165,7 +1170,7 @@ async function loadFile(file){
     const ab=await file.arrayBuffer();
     const buf=await ensureCtx().decodeAudioData(ab);
     if(buf.duration>12*60+5){ unbusy(); return toast('12분 이하의 파일만 분석할 수 있습니다.',4000); }
-    S.audio=buf; S.name=file.name; S.isDemo=false; S.truth=null; S.ai=null; S.set.sens={kick:55,snare:50,hihat:50,tom:35,crash:45};
+    S.audio=buf; S.name=file.name; S.isDemo=false; S.truth=null; S.ai=null; S.set.rhythm='hihat'; S.set.sens={kick:55,snare:50,hihat:50,tom:35,crash:45};
     S.set.title=file.name.replace(/\.[^.]+$/,'');
     $('#fileInfo').innerHTML=`<b>${file.name.replace(/[<>&]/g,'')}</b><br>${fmtTime(buf.duration)} · ${buf.numberOfChannels}채널 · ${buf.sampleRate} Hz`;
     await runAnalysis();
@@ -1185,14 +1190,16 @@ document.addEventListener('dragover',e=>e.preventDefault());
 document.addEventListener('drop',e=>{ e.preventDefault(); if(e.dataTransfer.files[0] && !drop.contains(e.target)) loadFile(e.dataTransfer.files[0]); });
 $('#btnDemo').onclick=async()=>{
   stopPlayback(true); busy('데모 비트 만드는 중…',1); await yieldUI();
-  const d=buildDemo(); S.audio=d.buf; S.truth=d.truth; S.isDemo=true; S.ai=null; S.set.sens={kick:55,snare:50,hihat:50,tom:35,crash:45}; S.name='demo'; S.set.title='데모 비트 (100 BPM)';
+  const d=buildDemo(); S.audio=d.buf; S.truth=d.truth; S.isDemo=true; S.ai=null; S.set.rhythm='hihat'; S.set.sens={kick:55,snare:50,hihat:50,tom:35,crash:45}; S.name='demo'; S.set.title='데모 비트 (100 BPM)';
   $('#fileInfo').innerHTML='<b>데모 비트</b> · 100 BPM · 9마디<br>베이스·화음 반주 위에 드럼을 합성한 음원입니다.';
   await runAnalysis();
 };
 
 // 분석 조정
 document.querySelectorAll('[data-sens]').forEach(r=>{ const k=r.dataset.sens, b=r.nextElementSibling; r.value=S.set.sens[k]; b.textContent=r.value; r.addEventListener('input',()=>{ S.set.sens[k]=+r.value; b.textContent=r.value; }); });
-$('#btnRedetect').onclick=async()=>{ if(!S.an||!await confirmLoseEdits()) return; S.det=detectAll(); buildHits(); recomputeRange(); S.edited=false; if(S.sel>=S.mCount) closeEditor(); refresh(); toast(`다시 채보했습니다: 타격 ${hitCount()}개`); };
+async function redetect(){ if(!S.an||!await confirmLoseEdits()) return false; S.det=detectAll(); buildHits(); recomputeRange(); S.edited=false; if(S.sel>=S.mCount) closeEditor(); refresh(); toast(`다시 채보했습니다: 타격 ${hitCount()}개`); return true; }
+$('#btnRedetect').onclick=redetect;
+$('#rhythm').addEventListener('change',async e=>{ const old=S.set.rhythm; S.set.rhythm=e.target.value; if(!await redetect()){ S.set.rhythm=old; e.target.value=old; } });
 async function applyBpm(v){
   if(!S.an) return; v=+v; if(!(v>=40&&v<=260)) return toast('템포는 40~260 사이로 입력하세요.');
   if(!await confirmLoseEdits()){ $('#bpm').value=S.bpm; return; }
