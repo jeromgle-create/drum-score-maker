@@ -112,6 +112,7 @@ body.editing main{padding-bottom:340px}
     <div class="btns g2" style="margin-top:8px"><button id="btnDemo">데모 비트로 체험</button><button id="btnProj" title="Python 딥러닝 엔진이 만든 .drumscore.json">AI 분석 결과 열기</button></div>
     <input type="file" id="projFile" accept=".json,application/json" style="display:none">
     <div class="muted" id="fileInfo">파일은 이 컴퓨터의 브라우저 안에서만 분석되며 어디에도 업로드되지 않습니다.</div>
+    <div class="muted" id="aiPromo" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line)"><b style="color:var(--ink)">딥러닝 버전 (Windows)</b><br>학습된 모델로 분석합니다. PC에 Python 3.12와 함께 설치해서 씁니다.<br><a href="https://github.com/jeromgle-create/drum-score-maker/releases/latest/download/drum-score-maker-ai.zip" target="_blank" rel="noopener" style="color:var(--accent);font-weight:600">ZIP 내려받기</a> · <a href="https://github.com/jeromgle-create/drum-score-maker/releases/latest" target="_blank" rel="noopener" style="color:var(--accent)">설치 방법</a></div>
   </section>
 
   <section class="card off" id="cardAdj">
@@ -1200,6 +1201,7 @@ $('#btnStop').onclick=()=>stopPlayback(true);
 // 내보내기
 $('#btnPdf').onclick=exportPDF;
 $('#btnPrint').onclick=doPrint;
+if(new URLSearchParams(location.search).get('project')) $('#aiPromo').hidden=true;   // 이미 딥러닝 버전으로 실행 중
 if(HOSTED){ $('#btnPrint').style.display='none'; $('#btnMidi').style.gridColumn='1 / -1'; $('#btnMidi').textContent='MIDI (ZIP)'; $('#hostNote').hidden=false; }
 $('#btnMidi').onclick=exportMIDI;
 
