@@ -166,6 +166,8 @@ body.editing main{padding-bottom:340px}
     <div class="btns g2"><button class="primary" id="btnPlay">▶ 재생</button><button id="btnStop">⏹ 처음으로</button></div>
     <div class="sl" style="margin-top:10px"><span>원곡</span><input type="range" id="volOrig" min="0" max="100" value="70"><b></b></div>
     <div class="sl"><span>채보 드럼</span><input type="range" id="volDrum" min="0" max="100" value="80"><b></b></div>
+    <label class="chk" title="박마다 딸깍 소리를 냅니다. 마디 첫 박은 높은 소리입니다."><input type="checkbox" id="optMet"> 메트로놈 켜기</label>
+    <div class="sl" id="rowMet"><span>메트로놈</span><input type="range" id="volMet" min="0" max="100" value="70"><b></b></div>
     <div class="row"><label>재생 속도</label><select id="speed"><option value="0.5">50%</option><option value="0.6">60%</option><option value="0.7">70%</option><option value="0.75">75%</option><option value="0.8">80%</option><option value="0.9">90%</option><option value="1" selected>100%</option><option value="1.1">110%</option><option value="1.25">125%</option></select></div>
     <label class="chk"><input type="checkbox" id="optLoop"> 반복 재생</label>
     <div class="row" id="rowLoop"><label>반복 구간</label>마디 <input type="number" id="loopFrom" min="1" value="1" style="width:58px"> ~ <input type="number" id="loopTo" min="1" value="1" style="width:58px"></div>
@@ -1003,14 +1005,20 @@ function ensureCtx(){
   if(!P.ctx){
     P.ctx=new (window.AudioContext||window.webkitAudioContext)();
     P.gOrig=P.ctx.createGain(); P.gDrum=P.ctx.createGain(); P.gOrig.connect(P.ctx.destination); P.gDrum.connect(P.ctx.destination);
+    P.gMet=P.ctx.createGain(); P.gMet.connect(P.ctx.destination);
     P.bufs={};
+    for(const [id,f] of [['met',1000],['metHi',1600]]){   // 메트로놈 딸깍 소리(짧은 사인파)
+      const sr=P.ctx.sampleRate, n=Math.round(sr*0.05), b=P.ctx.createBuffer(1,n,sr), d=b.getChannelData(0);
+      for(let i=0;i<n;i++){ const tt=i/sr; d[i]=Math.sin(2*Math.PI*f*tt)*Math.exp(-tt*90)*Math.min(1,i/24)*0.9; }
+      P.bufs[id]=b;
+    }
     for(const id of ['kick','snare','hihat','hihatOpen','crash','ride','tom1','tom2','tom3','pedal']){ const a=genDrum(id,P.ctx.sampleRate), b=P.ctx.createBuffer(1,a.length,P.ctx.sampleRate); b.copyToChannel(a,0); P.bufs[id]=b; }
     applyVolumes();
   }
   if(P.ctx.state==='suspended') P.ctx.resume();
   return P.ctx;
 }
-function applyVolumes(){ if(!P.ctx) return; P.gOrig.gain.value=(+$('#volOrig').value/100)**1.5; P.gDrum.gain.value=(+$('#volDrum').value/100)**1.5; }
+function applyVolumes(){ if(!P.ctx) return; P.gOrig.gain.value=(+$('#volOrig').value/100)**1.5; P.gDrum.gain.value=(+$('#volDrum').value/100)**1.5; P.gMet.gain.value=(+$('#volMet').value/100)**1.5; }
 function sndId(k,v){ const id=INST[k].id; return id==='hihat'&&v===2?'hihatOpen':id; }
 function previewSound(k,v){ const ctx=ensureCtx(), s=ctx.createBufferSource(); s.buffer=P.bufs[sndId(k,v)]; const g=ctx.createGain(); g.gain.value=0.8; s.connect(g); g.connect(ctx.destination); s.start(); }
 /* 반복 재생 구간: 켜져 있으면 {a,b(마디 번호, 0부터), ts,te(초)} */
@@ -1050,6 +1058,11 @@ function playFrom(from, at){
         const nd=ctx.createBufferSource(); nd.buffer=P.bufs[sndId(k,v)]; nd.connect(P.gDrum); nd.start(start+(t-from)/R); P.nodes.push(nd); lastT=Math.max(lastT,t);
       }
     }
+  }
+  if($('#optMet').checked){   // 메트로놈: 마디마다 4박
+    for(let i=0;i<S.mCount;i++){ const b=measureBase(i);
+      for(let j=0;j<4;j++){ const t=stepTime(b+4*j); if(t<from-0.005 || t>=stopAt-0.005) continue;
+        const nd=ctx.createBufferSource(); nd.buffer=P.bufs[j?'met':'metHi']; nd.connect(P.gMet); nd.start(start+(t-from)/R); P.nodes.push(nd); } }
   }
   P.t0=start; P.from=from; P.playing=true;
   P.end=Math.max(S.audio?S.audio.duration:0, lastT+1.2, S.mTimes[S.mCount]||0);
@@ -1484,6 +1497,8 @@ $('#optRepeat').addEventListener('change',e=>{ S.set.repeat=e.target.checked; re
 $('#btnPlay').onclick=togglePlay;
 $('#btnStop').onclick=()=>stopPlayback(true);
 $('#speed').addEventListener('change',e=>setSpeed(e.target.value));
+$('#optMet').addEventListener('change',()=>{ $('#rowMet').style.opacity=$('#optMet').checked?'':'.55'; if(P.playing) playFrom(P.pos); });
+$('#rowMet').style.opacity='.55';
 $('#optLoop').addEventListener('change',loopChanged);
 ['#loopFrom','#loopTo'].forEach(s=>$(s).addEventListener('change',()=>{ $('#optLoop').checked=true; loopChanged(); }));
 $('#loopAll').onclick=()=>{ syncLoopUI(true); $('#optLoop').checked=true; loopChanged(); };
@@ -1493,7 +1508,7 @@ $('#loopSel').onclick=()=>{
   if(!P.playing) playFrom(S.mTimes[S.sel]);
 };
 syncLoopUI(false);
-['#volOrig','#volDrum'].forEach(s=>{ const r=$(s), b=r.nextElementSibling; b.textContent=r.value; r.addEventListener('input',()=>{ b.textContent=r.value; applyVolumes(); }); });
+['#volOrig','#volDrum','#volMet'].forEach(s=>{ const r=$(s), b=r.nextElementSibling; b.textContent=r.value; r.addEventListener('input',()=>{ b.textContent=r.value; applyVolumes(); }); });
 
 // 내보내기
 $('#btnPdf').onclick=exportPDF;
