@@ -5,6 +5,7 @@
 **실행: https://jeromgle-create.github.io/drum-score-maker/**
 
 - MP3·WAV·M4A·OGG·FLAC 파일(최대 12분)을 끌어다 놓으면 템포와 드럼 타격을 찾아 악보를 그립니다.
+- **정밀 박 추적**(기본 켜짐): Beat This! 작은 모델로 박과 마디 첫 박을 찾습니다. 드럼이 있는 GTZAN 400곡 시험에서 박 정확도가 83.7점에서 89.1점으로 올랐습니다. 처음 한 번 모델과 실행기(약 25MB)를 내려받고, 그래픽 카드(WebGPU)가 있으면 몇 초, 없으면 CPU로 수십 초 걸립니다.
 - 마디를 눌러 고치고, 원곡과 겹쳐 들으며 확인할 수 있습니다. **반복 재생**을 켜면 원하는 마디 구간(또는 편집 중인 한 마디)만 계속 들을 수 있습니다. **재생 속도**(50~125%)를 낮추면 원곡 음높이는 그대로 두고 느리게 들을 수 있습니다. **메트로놈**을 켜면 박마다 딸깍 소리(마디 첫 박은 높은 소리)가 함께 납니다. **카운트인**을 켜면 재생 전에 한 마디(4박)를 먼저 세어 줍니다.
 - A4 PDF 다운로드, 인쇄, MIDI 내보내기를 지원합니다.
 - 분석한 곡은 **최근 분석** 목록에 저장되어, 누르면 악보가 바로 열리고 원곡도 들을 수 있습니다(기기별 저장, 최대 20곡).
@@ -44,4 +45,4 @@ PC에 설치해서 쓰는 버전입니다. 학습된 모델(ADTOF, Beat This!)�
 
 ## 라이선스
 
-이 저장소의 코드는 [MIT](LICENSE) 라이선스입니다. 딥러닝 버전이 설치할 때 내려받는 모델에는 적용되지 않습니다. [Beat This!](https://github.com/CPJKU/beat_this)는 MIT이고, [ADTOF-pytorch](https://github.com/xavriley/ADTOF-pytorch)는 라이선스가 명시되어 있지 않습니다.
+이 저장소의 코드는 [MIT](LICENSE) 라이선스입니다. 딥러닝 버전이 설치할 때 내려받는 모델에는 적용되지 않습니다. [Beat This!](https://github.com/CPJKU/beat_this)는 MIT이며(웹 버전의 `models/beat_this_small.onnx`는 그 small0 체크포인트를 변환한 것입니다), [ADTOF-pytorch](https://github.com/xavriley/ADTOF-pytorch)는 라이선스가 명시되어 있지 않습니다.

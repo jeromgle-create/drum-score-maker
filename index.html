@@ -124,6 +124,7 @@ body.editing main{padding-bottom:340px}
     </label>
     <div class="btns g2" style="margin-top:8px"><button id="btnDemo">데모 비트로 체험</button><button id="btnProj" title="Python 딥러닝 엔진이 만든 .drumscore.json">AI 분석 결과 열기</button></div>
     <input type="file" id="projFile" style="position:absolute;left:-9999px;width:1px;height:1px;opacity:0" tabindex="-1" aria-hidden="true">
+    <label class="chk" id="rowBT" title="Beat This! 작은 모델(MIT)로 박과 마디 첫 박을 찾습니다. 처음 한 번 모델과 실행기(약 25MB)를 내려받고, 실패하면 기본 방식으로 분석합니다."><input type="checkbox" id="optBT" checked> 정밀 박 추적 (AI 모델)</label>
     <div class="muted" id="fileInfo">파일은 이 컴퓨터의 브라우저 안에서만 분석되며 어디에도 업로드되지 않습니다.</div>
     <div id="histBox" hidden>
       <h4><span>최근 분석</span><small>이 기기에만 저장</small></h4>
@@ -373,7 +374,7 @@ async function analyzeAudio(buffer, prog){
   const envT=new Float32Array(n);
   for(let i=0;i<n;i++){ const a=Math.max(0,i-W), b=Math.min(n,i+W+1); envT[i]=Math.max(0, env[i]-(pre[b]-pre[a])/(b-a)); }
 
-  return { sr, N, hop, fps, n, B, bandF, X, P, fKick, fTom, fSnare, fHat, eHigh, env:envT, duration:buffer.duration,
+  return { x, sr, N, hop, fps, n, B, bandF, X, P, fKick, fTom, fSnare, fHat, eHigh, env:envT, duration:buffer.duration,
            ft: t => (t*hop + N/2)/sr,
            bandBins, idx:{ low:bKick, lm:bTom, tomPitch:cat(90,400), sMid:cat(1000,4000), hat:bHat } };
 }
@@ -392,6 +393,99 @@ function estimateTempo(env, fps){
   let lf=bl;
   if(bl>1 && bl<maxLag){ const a=ac[bl-1], b=ac[bl], c=ac[bl+1], den=a-2*b+c; if(den<0) lf=bl+0.5*(a-c)/den; }
   return Math.round(60*fps/lf*10)/10;
+}
+
+/* 정밀 박 추적: Beat This! 작은 모델(small0, MIT, CPJKU)을 브라우저에서 실행.
+   입력은 22050Hz 모노. torchaudio LogMelSpect(1024/441, 30~11000Hz, 128 slaney mel, frame_length 정규화, log1p(1000x))와 같게 계산한다. */
+function btMel(x){
+  const N=1024, hop=441, nm=128, sr=22050, half=N/2, L=x.length, T=1+Math.floor(L/hop);
+  if(!btMel.fb){
+    const h2m=f=>f<1000?3*f/200:15+27*Math.log(f/1000)/Math.log(6.4), m2h=m=>m<15?200*m/3:1000*Math.exp((m-15)*Math.log(6.4)/27);
+    const a=h2m(30), b=h2m(11000), fp=[]; for(let i=0;i<nm+2;i++) fp.push(m2h(a+(b-a)*i/(nm+1)));
+    const fb=new Float32Array(nm*(half+1));
+    for(let k=0;k<=half;k++){ const f=k*sr/N; for(let m=0;m<nm;m++){ const dn=(f-fp[m])/(fp[m+1]-fp[m]), up=(fp[m+2]-f)/(fp[m+2]-fp[m+1]); fb[m*(half+1)+k]=Math.max(0,Math.min(dn,up)); } }
+    const win=new Float64Array(N); for(let i=0;i<N;i++) win[i]=0.5-0.5*Math.cos(2*Math.PI*i/N);
+    btMel.fb=fb; btMel.win=win; btMel.fft=makeFFT(N);
+  }
+  const fb=btMel.fb, win=btMel.win, fft=btMel.fft, re=new Float64Array(N), im=new Float64Array(N), mag=new Float64Array(half+1), out=new Float32Array(T*nm);
+  const at=i=>{ if(i<0) i=-i; if(i>=L) i=2*(L-1)-i; return x[Math.max(0,Math.min(L-1,i))]; };   // center=True, reflect 패딩
+  for(let t=0;t<T;t++){
+    const s=t*hop-half;
+    for(let i=0;i<N;i++){ re[i]=at(s+i)*win[i]; im[i]=0; }
+    fft(re,im);
+    for(let k=0;k<=half;k++) mag[k]=Math.hypot(re[k],im[k])/32;   // normalized="frame_length" = 1/sqrt(1024)
+    for(let m=0;m<nm;m++){ let v=0; const o=m*(half+1); for(let k=0;k<=half;k++) v+=fb[o+k]*mag[k]; out[t*nm+m]=Math.log1p(1000*v); }
+  }
+  return {spect:out, T};
+}
+/* 모델 출력(프레임별 박·첫박 로짓) → 박 시각: 원본의 'minimal' 후처리와 같음 */
+function btPeaks(lg, T){
+  const pk=[];
+  for(let t=0;t<T;t++){ const v=lg[t]; if(v<=0) continue; let ok=true; for(let d=-3;d<=3;d++){ const u=t+d; if(u>=0&&u<T&&lg[u]>v){ ok=false; break; } } if(ok) pk.push(t); }
+  const res=[]; let p=null, c=0;
+  for(const q of pk){ if(p!==null && q-p<=1){ c++; p+=(q-p)/c; } else { if(p!==null) res.push(p); p=q; c=1; } }
+  if(p!==null) res.push(p);
+  return res.map(f=>f/50);
+}
+/* 조각(1500프레임, 경계 6)으로 나눠 실행하고 앞 조각 우선으로 합친다 */
+async function btRun(spect, T, runChunk, prog){
+  const C=1500, B=6, starts=[];
+  for(let s=-B; s<T-B; s+=C-2*B) starts.push(s);
+  if(T>C-2*B) starts[starts.length-1]=T-(C-B);
+  const beat=new Float32Array(T).fill(-1000), down=new Float32Array(T).fill(-1000);
+  for(let ci=starts.length-1; ci>=0; ci--){
+    const s=starts[ci], inp=new Float32Array(C*128);
+    for(let t=0;t<C;t++){ const u=s+t; if(u>=0&&u<T) inp.set(spect.subarray(u*128,u*128+128), t*128); }
+    const o=await runChunk(inp);   // [C][2]
+    for(let t=B;t<C-B;t++){ const u=s+t; if(u>=0&&u<T){ beat[u]=o[t*2]; down[u]=o[t*2+1]; } }
+    if(prog) prog(1-ci/starts.length);
+  }
+  const bt=btPeaks(beat,T); let db=btPeaks(down,T);
+  if(bt.length) db=[...new Set(db.map(d=>bt.reduce((a,b)=>Math.abs(b-d)<Math.abs(a-d)?b:a)))].sort((a,b)=>a-b);
+  return {beats:bt, downbeats:db};
+}
+/* 빠진 박 채우기·겹친 박 지우기: 악보 격자가 한 박 밀리지 않게 */
+function btRegular(b){
+  if(b.length<4) return b.slice();
+  const med=a=>{ const s=a.slice().sort((x,y)=>x-y); return s[s.length>>1]; };
+  const out=[b[0]];
+  for(let i=1;i<b.length;i++){
+    const lo=Math.max(0,i-8), hi=Math.min(b.length-1,i+8), ints=[]; for(let j=lo+1;j<=hi;j++) ints.push(b[j]-b[j-1]);
+    const p=med(ints), d=b[i]-out[out.length-1];
+    if(d<0.6*p) continue;                    // 너무 가까운 박은 버림
+    const k=Math.round(d/p);
+    if(k>=2 && Math.abs(d/k-p)<0.25*p) for(let j=1;j<k;j++) out.push(out[out.length-1]+d/k);   // 빠진 박 채움
+    out.push(b[i]);
+  }
+  return out;
+}
+const BT={model:'models/beat_this_small.onnx', ort:'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.23.0/dist/ort.webgpu.min.js', sess:null, ep:'', broken:false};
+function btScript(){ return new Promise((ok,no)=>{ if(window.ort) return ok(); const s=document.createElement('script'); s.src=BT.ort; s.onload=ok; s.onerror=()=>no(new Error('실행기를 불러오지 못함')); document.head.appendChild(s); }); }
+async function btSession(){
+  if(BT.sess) return BT.sess;
+  if(BT.broken || location.protocol==='file:') throw new Error('정밀 박 추적을 쓸 수 없는 환경');
+  try{
+    await btScript(); ort.env.wasm.numThreads=1; ort.env.logLevel='error';
+    const res=await fetch(BT.model); if(!res.ok) throw new Error('모델 파일 없음 '+res.status);
+    const bytes=new Uint8Array(await res.arrayBuffer());
+    // 같은 시험 입력을 CPU(wasm)와 그래픽 카드(webgpu)로 돌려, 그래픽 카드 결과가 맞을 때만 그쪽을 쓴다
+    const probe=new Float32Array(1500*128); for(let i=0;i<probe.length;i++) probe[i]=Math.abs(Math.sin(i*0.37))*4;
+    const runP=async s=>(await s.run({spect:new ort.Tensor('float32',probe,[1,1500,128])})).logits.data;
+    const cpu=await ort.InferenceSession.create(bytes,{executionProviders:['wasm']}), ref=await runP(cpu);
+    if(navigator.gpu){
+      try{
+        const g=await ort.InferenceSession.create(bytes,{executionProviders:['webgpu']}), o=await runP(g);
+        let md=0; for(let i=0;i<ref.length;i++) md=Math.max(md,Math.abs(ref[i]-o[i]));
+        if(md<0.05){ BT.sess=g; BT.ep='webgpu'; return g; }
+        console.warn('Beat This: 그래픽 카드 결과가 달라 CPU로 실행', md);
+      }catch(e){ console.warn('Beat This: 그래픽 카드 실행 실패, CPU로 실행', e); }
+    }
+    BT.sess=cpu; BT.ep='wasm'; return cpu;
+  }catch(e){ BT.broken=true; throw e; }
+}
+async function btTrack(x, prog){
+  const sess=await btSession(), {spect,T}=btMel(x);
+  return btRun(spect, T, async inp=>(await sess.run({spect:new ort.Tensor('float32',inp,[1,1500,128])})).logits.data, prog);
 }
 
 /* 박 추적 (동적계획법, Ellis 2007 방식) */
@@ -592,7 +686,7 @@ function detectAI(){
   return out;
 }
 function offsetFromDownbeats(){
-  const d=S.ai && S.ai.downbeats; if(!d || d.length<2 || (S.ai.meter && S.ai.meter!==4)) return null;
+  const d=S.ai ? S.ai.downbeats : S.btDown; if(!d || d.length<2 || (S.ai && S.ai.meter && S.ai.meter!==4)) return null;
   const votes=new Array(16).fill(0); for(const t of d){ const G=timeToStep(t); votes[((G%16)+16)%16]++; }
   let best=0; for(let o=1;o<16;o++) if(votes[o]>votes[best]) best=o;
   return votes[best]>=Math.max(2,d.length*0.4) ? best : null;
@@ -1241,8 +1335,18 @@ async function runAnalysis(){
   try{
     S.an=await analyzeAudio(S.audio,(m,p)=>busy(m,p));
     busy('템포·박 추적 중…',92); await yieldUI();
-    S.bpm=estimateTempo(S.an.env,S.an.fps);
-    S.beats=trackBeats(S.an,S.bpm);
+    S.bpm=estimateTempo(S.an.env,S.an.fps); S.btDown=null;
+    let bb=null;
+    if($('#optBT').checked && !HOSTED){
+      try{ busy('정밀 박 추적 준비 중…',92); await yieldUI(); bb=await btTrack(S.an.x, p=>busy('정밀 박 추적 중…',92+Math.round(p*5))); }
+      catch(e){ console.warn('정밀 박 추적을 쓰지 못해 기본 방식으로 분석합니다.',e); }
+    }
+    if(bb && bb.beats.length>=8){
+      const r=btRegular(bb.beats), ints=[]; for(let i=1;i<r.length;i++) ints.push(r[i]-r[i-1]); ints.sort((a,b)=>a-b);
+      S.bpm=Math.round(600/ints[ints.length>>1])/10; S.beats=extendBeats(r,S.bpm,S.an.duration); S.btDown=bb.downbeats;
+    } else S.beats=trackBeats(S.an,S.bpm);
+    S.an.x=null;
+    if(!S.isDemo) $('#fileInfo').insertAdjacentHTML('beforeend',`<br>박 추적: ${S.btDown?'AI 모델(Beat This!)':'기본 방식'}`);
     busy('악보 그리는 중…',97); await yieldUI();
     finishAnalysis();
   }catch(e){ console.error(e); toast('분석 중 오류가 발생했습니다: '+e.message, 5000); }
@@ -1436,7 +1540,7 @@ async function histOpen(id){
     let buf=null;
     if(bytes){ busy('원곡 불러오는 중…',55); await yieldUI(); try{ buf=await ensureCtx().decodeAudioData(bytes.slice(0)); }catch(e){ console.warn(e); } }
     if(rec.kind==='ai' && pj){ setupProject(pj, buf); H.pj=pj; }
-    else { S.ai=null; S.an=null; S.det=null; S.audio=buf; S.name=rec.name; S.isDemo=false; S.truth=null; H.pj=null; }
+    else { S.ai=null; S.btDown=null; S.an=null; S.det=null; S.audio=buf; S.name=rec.name; S.isDemo=false; S.truth=null; H.pj=null; }
     const st=rec.state;
     S.set=JSON.parse(JSON.stringify(st.set)); S.bpm=st.bpm; S.beats=st.beats.slice(); S.totalSteps=st.totalSteps; S.hits=new Uint8Array(st.hits); S.offset=st.offset;
     recomputeRange();
@@ -1526,6 +1630,9 @@ syncLoopUI(false);
 // 내보내기
 $('#btnPdf').onclick=exportPDF;
 $('#btnPrint').onclick=doPrint;
+try{ const v=localStorage.getItem('dsm-bt'); if(v!=null) $('#optBT').checked=v==='1'; }catch(e){}
+$('#optBT').addEventListener('change',()=>{ try{ localStorage.setItem('dsm-bt',$('#optBT').checked?'1':'0'); }catch(e){} });
+if(HOSTED || location.protocol==='file:') $('#rowBT').hidden=true;   // 모델 파일을 불러올 수 없는 환경
 if(HOSTED){ $('#btnPrint').style.display='none'; $('#btnMidi').style.gridColumn='1 / -1'; $('#btnMidi').textContent='MIDI (ZIP)'; $('#hostNote').hidden=false; }
 $('#btnMidi').onclick=exportMIDI;
 
