@@ -166,6 +166,7 @@ body.editing main{padding-bottom:340px}
     <div class="btns g2"><button class="primary" id="btnPlay">▶ 재생</button><button id="btnStop">⏹ 처음으로</button></div>
     <div class="sl" style="margin-top:10px"><span>원곡</span><input type="range" id="volOrig" min="0" max="100" value="70"><b></b></div>
     <div class="sl"><span>채보 드럼</span><input type="range" id="volDrum" min="0" max="100" value="80"><b></b></div>
+    <div class="row"><label>재생 속도</label><select id="speed"><option value="0.5">50%</option><option value="0.6">60%</option><option value="0.7">70%</option><option value="0.75">75%</option><option value="0.8">80%</option><option value="0.9">90%</option><option value="1" selected>100%</option><option value="1.1">110%</option><option value="1.25">125%</option></select></div>
     <label class="chk"><input type="checkbox" id="optLoop"> 반복 재생</label>
     <div class="row" id="rowLoop"><label>반복 구간</label>마디 <input type="number" id="loopFrom" min="1" value="1" style="width:58px"> ~ <input type="number" id="loopTo" min="1" value="1" style="width:58px"></div>
     <div class="btns g2"><button id="loopAll">전체 곡</button><button id="loopSel" title="악보에서 마디를 눌러 편집기를 연 뒤 누르세요">편집 중인 마디</button></div>
@@ -944,7 +945,60 @@ function genDrum(id, sr){
   }
   return d;
 }
-const P={ctx:null, gOrig:null, gDrum:null, bufs:null, nodes:[], playing:false, t0:0, from:0, pos:0, end:0, raf:0};
+const P={ctx:null, gOrig:null, gDrum:null, bufs:null, nodes:[], playing:false, t0:0, from:0, pos:0, end:0, raf:0, rate:1, st:null};
+
+/* 재생 속도: 원곡을 WSOLA로 늘이거나 줄여 음높이는 그대로 둔다(모노로 변환).
+   채보 드럼은 원래 소리 그대로 타이밍만 속도에 맞춰 예약한다. */
+async function stretchAudio(buf, rate){
+  const sr=buf.sampleRate, len=buf.length, ch=buf.numberOfChannels;
+  const x=new Float32Array(len); for(let c=0;c<ch;c++){ const d=buf.getChannelData(c); for(let i=0;i<len;i++) x[i]+=d[i]/ch; }
+  const N=2**Math.round(Math.log2(sr*0.023)), Hs=N/2, tol=N/4, D=8, W=N/2;
+  const xd=new Float32Array(Math.ceil(len/D)); for(let i=0;i<xd.length;i++){ let s=0; for(let j=0;j<D;j++) s+=x[i*D+j]||0; xd[i]=s/D; }
+  const win=new Float32Array(N); for(let i=0;i<N;i++) win[i]=0.5-0.5*Math.cos(2*Math.PI*i/N);
+  const outLen=Math.ceil(len/rate), out=new Float32Array(outLen+N), frames=Math.ceil(outLen/Hs);
+  let prev=0;
+  for(let k=0;k<frames;k++){
+    let pos=Math.round((k*Hs+N/2)*rate-N/2);   // 조각의 가운데끼리 시각을 맞춘다
+    if(k>0){
+      const nat=prev+Hs;   // 이전 조각에서 자연스럽게 이어지는 위치와 가장 닮은 곳을 찾는다
+      const ref=Math.floor(nat/D), w=W/D; let best=-Infinity, bd=0;
+      for(let dd=-tol;dd<=tol;dd+=D){
+        const q=Math.floor((pos+dd)/D); if(q<0 || q+w>xd.length || ref+w>xd.length) continue;
+        let s=0, e=1e-9; for(let i=0;i<w;i++){ const v=xd[q+i]; s+=v*xd[ref+i]; e+=v*v; }
+        const sc=s/Math.sqrt(e); if(sc>best){ best=sc; bd=dd; }
+      }
+      let b2=-Infinity, fd=bd;   // 원래 해상도로 다듬기
+      for(let dd=bd-D;dd<=bd+D;dd++){
+        const q=pos+dd; if(q<0 || q+W>len || nat+W>len) continue;
+        let s=0, e=1e-9; for(let i=0;i<W;i+=2){ const v=x[q+i]; s+=v*x[nat+i]; e+=v*v; }
+        const sc=s/Math.sqrt(e); if(sc>b2){ b2=sc; fd=dd; }
+      }
+      pos+=fd;
+    }
+    pos=Math.max(0,Math.min(len-N,pos)); prev=pos;
+    const o=k*Hs; for(let i=0;i<N;i++) out[o+i]+=win[i]*x[pos+i];
+    if((k&255)===255){ busy('재생 속도 맞추는 중…',100*k/frames); await yieldUI(); }
+  }
+  const res=new AudioBuffer({numberOfChannels:1,length:outLen,sampleRate:sr}); res.copyToChannel(out.subarray(0,outLen),0);
+  return res;
+}
+function speedBuf(){ return P.rate===1 ? S.audio : (P.st && P.st.src===S.audio && P.st.rate===P.rate ? P.st.buf : null); }
+function prepareSpeed(){
+  if(!S.audio || speedBuf()) return Promise.resolve(true);
+  return P.prep || (P.prep=doPrepareSpeed().finally(()=>{ P.prep=null; }));
+}
+async function doPrepareSpeed(){
+  const src=S.audio, rate=P.rate;
+  busy('재생 속도 맞추는 중…',0); await yieldUI();
+  try{ const buf=await stretchAudio(src, rate); if(src===S.audio && rate===P.rate) P.st={src,rate,buf}; }
+  catch(e){ console.error(e); toast('이 곡은 속도를 바꿀 수 없습니다. 메모리가 부족할 수 있습니다.'); P.rate=1; $('#speed').value='1'; }
+  finally{ unbusy(); }
+  return true;
+}
+async function setSpeed(v){
+  const was=P.playing, pos=P.pos; if(was) stopPlayback(false); P.pos=pos;
+  P.rate=+v||1; await prepareSpeed(); if(was) playFrom(P.pos);
+}
 function ensureCtx(){
   if(!P.ctx){
     P.ctx=new (window.AudioContext||window.webkitAudioContext)();
@@ -975,13 +1029,15 @@ function syncLoopUI(reset){
 function loopChanged(){ syncLoopUI(false); if(P.playing) playFrom(P.pos); }
 function playFrom(from, at){
   if(!S.hits) return;
+  if(S.audio && !speedBuf()){ prepareSpeed().then(()=>playFrom(from)); return; }
+  const R=P.rate, AB=speedBuf();
   // at: 반복할 때 이전 구간이 끝나는 시각. 이전 소리는 그대로 두고 그 시각에 맞춰 이어 붙인다
   if(at!=null){ cancelAnimationFrame(P.raf); P.prevNodes=P.nodes; P.nodes=[]; } else stopPlayback(false);
   const ctx=ensureCtx(), start=at!=null?Math.max(at,ctx.currentTime+0.01):ctx.currentTime+0.08, L=loopRange();
   from=Math.max(0,from);
   if(L && (from<L.ts-0.01 || from>=L.te-0.01)) from=L.ts;
   const stopAt=L?L.te:Infinity;
-  if(S.audio && from<S.audio.duration){ const s=ctx.createBufferSource(); s.buffer=S.audio; s.connect(P.gOrig); if(L) s.start(start,from,Math.max(0.01,Math.min(L.te,S.audio.duration)-from)); else s.start(start,from); P.nodes.push(s); }
+  if(S.audio && from<S.audio.duration){ const s=ctx.createBufferSource(); s.buffer=AB; s.connect(P.gOrig); if(L) s.start(start,from/R,Math.max(0.01,(Math.min(L.te,S.audio.duration)-from)/R)); else s.start(start,from/R); P.nodes.push(s); }
   let lastT=0;
   for(let i=0;i<S.mCount;i++){
     const b=measureBase(i);
@@ -991,7 +1047,7 @@ function playFrom(from, at){
         const v=getHit(G,k); if(!v) continue;
         if(t===null) t=stepTime(G);
         if(t<from-0.005 || t>=stopAt-0.005) break;
-        const nd=ctx.createBufferSource(); nd.buffer=P.bufs[sndId(k,v)]; nd.connect(P.gDrum); nd.start(start+t-from); P.nodes.push(nd); lastT=Math.max(lastT,t);
+        const nd=ctx.createBufferSource(); nd.buffer=P.bufs[sndId(k,v)]; nd.connect(P.gDrum); nd.start(start+(t-from)/R); P.nodes.push(nd); lastT=Math.max(lastT,t);
       }
     }
   }
@@ -1000,12 +1056,12 @@ function playFrom(from, at){
   $('#btnPlay').textContent='⏸ 일시정지';
   const loop=()=>{
     if(!P.playing) return;
-    const cur=P.from+(ctx.currentTime-P.t0); P.pos=Math.max(P.from,cur);
-    if(L && cur>=L.te-0.15){ playFrom(L.ts, P.t0+(L.te-P.from)); return; }   // 구간 끝 → 처음으로 돌아가 계속
+    const cur=P.from+(ctx.currentTime-P.t0)*R; P.pos=Math.max(P.from,cur);
+    if(L && cur>=L.te-0.15*R){ playFrom(L.ts, P.t0+(L.te-P.from)/R); return; }   // 구간 끝 → 처음으로 돌아가 계속
     if(cur>=P.end){ stopPlayback(true); return; }
     let m=-1; if(S.mTimes){ for(let i=0;i<S.mCount;i++) if(P.pos>=S.mTimes[i] && P.pos<S.mTimes[i+1]){ m=i; break; } }
     if(m!==playMeasure){ playMeasure=m; updateOverlays(); if(m>=0 && $('#optFollow').checked) followScroll(m); }
-    $('#timeInfo').textContent=`${fmtTime(P.pos)} / ${fmtTime(P.end)}${m>=0?` · 마디 ${m+1}`:''}${L?` · 반복 ${L.a+1}~${L.b+1}`:''}`;
+    $('#timeInfo').textContent=`${fmtTime(P.pos)} / ${fmtTime(P.end)}${m>=0?` · 마디 ${m+1}`:''}${L?` · 반복 ${L.a+1}~${L.b+1}`:''}${R!==1?` · ${Math.round(R*100)}%`:''}`;
     P.raf=requestAnimationFrame(loop);
   };
   P.raf=requestAnimationFrame(loop);
@@ -1427,6 +1483,7 @@ $('#optRepeat').addEventListener('change',e=>{ S.set.repeat=e.target.checked; re
 // 재생
 $('#btnPlay').onclick=togglePlay;
 $('#btnStop').onclick=()=>stopPlayback(true);
+$('#speed').addEventListener('change',e=>setSpeed(e.target.value));
 $('#optLoop').addEventListener('change',loopChanged);
 ['#loopFrom','#loopTo'].forEach(s=>$(s).addEventListener('change',()=>{ $('#optLoop').checked=true; loopChanged(); }));
 $('#loopAll').onclick=()=>{ syncLoopUI(true); $('#optLoop').checked=true; loopChanged(); };
