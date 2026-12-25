@@ -470,13 +470,44 @@ function findSnares(A, sens){
   return cand.filter((p,c)=>{ let z=SN_B; for(let j=0;j<45;j++) z+=SN_W[j]*feats[c][j]-SN_R[j]*ref[j]; return z>th; });
 }
 
+/* 탐 판별: 실제 연주곡 14곡과, 같은 곡에 합성 탐을 섞은 사본, 합성 데모로 학습한 선형 분류식.
+   특징: 대역 12개의 [원본 상승량, 타악 성분, 감쇠(짧게), 감쇠(길게), 상승비] + 플럭스 [스네어, 킥, 탐, 하이햇] + 여운의 [음높이, 집중도, 크기] */
+const TM_EDGE=[35,60,85,115,150,200,270,400,700,1300,2600,5000,11100];
+const TM_B=-2.368, TM_TH=1;   // 감도 35(기본값)일 때의 기준점
+const TM_W=[0.06547,0.07487,0.02384,-0.0448,0.1452,-0.003994,-0.0155,0.02977,-0.003108,-0.08446,-0.1089,-0.07847,-0.4494,-0.07939,0.05495,0.2939,0.3028,0.3645,0.4415,-0.2489,-0.4409,-0.5167,0.7023,-0.4246,-0.6703,0.4556,-0.1905,0.2038,0.4986,-0.1095,-0.2438,-0.1485,0.3266,-0.2061,-0.03747,-0.3489,0.03644,0.07674,-0.0005439,0.134,0.08633,-0.01995,-0.1555,-0.1462,-0.3888,0.3053,0.07447,0.1486,-0.01242,-0.08327,-0.03921,-0.02585,-0.4763,-0.3365,0.1257,-0.0441,-0.1394,-0.0787,-0.1057,0.008348,1.898,0.0833,1.185,0.1337,-0.2773,-0.2481,0.3755];
+function findToms(A, sens){
+  if(!(sens>0)) return [];
+  const {B,P,X,n}=A, L=v=>Math.log(v+1e-4);
+  const cand=pickPeaks(A.fTom, 90, 0.07, A.fps), low=cand.slice();
+  for(const p of pickPeaks(A.fSnare, 90, 0.07, A.fps)) if(!nearest(low,p.i,3)) cand.push(p);
+  cand.sort((a,b)=>a.i-b.i);
+  const G=TM_EDGE.slice(0,-1).map((lo,i)=>{ const a=[]; for(let b=0;b<B;b++) if(A.bandF[b]>=lo && A.bandF[b]<TM_EDGE[i+1]) a.push(b); return a; });
+  const cnt=G.map(a=>a.reduce((s,b)=>s+A.bandBins[b],0)||1);
+  const lev=(Z,t,i)=>{ let s=0; for(const b of G[i]) s+=Z[t*B+b]; return s/cnt[i]; };
+  const avg=(Z,a,b,i)=>{ let s=0,c=0; for(let t=Math.max(0,a);t<=Math.min(n-1,b);t++){ s+=lev(Z,t,i); c++; } return c?s/c:0; };
+  const top=(Z,a,b,i)=>{ let m=0; for(let t=Math.max(0,a);t<=Math.min(n-1,b);t++) m=Math.max(m,lev(Z,t,i)); return m; };
+  const th=TM_TH+(35-sens)/65*3, out=[];
+  for(const p of cand){
+    const t=p.i, f=new Array(67);
+    for(let i=0;i<12;i++){ const pk=top(X,t-1,t+3,i), bg=avg(X,t-7,t-3,i); f[i]=L(Math.max(0,pk-bg)); f[12+i]=L(top(P,t-1,t+3,i)); f[24+i]=L(avg(X,t+6,t+10,i))-L(pk); f[36+i]=L(avg(X,t+14,t+20,i))-L(pk); f[48+i]=L(pk)-L(bg); }
+    [A.fSnare,A.fKick,A.fTom,A.fHat].forEach((q,j)=>{ let m=0; for(let k=Math.max(0,t-2);k<=Math.min(n-1,t+2);k++) m=Math.max(m,q[k]); f[60+j]=m; });
+    let mx=0, mb=A.idx.tomPitch[0], sum=0;
+    for(const b of A.idx.tomPitch){ let s=0,g=0; for(let k=t+4;k<=Math.min(n-1,t+10);k++) s+=X[k*B+b]; for(let k=Math.max(0,t-8);k<=t-3;k++) g+=X[k*B+b]; const v=Math.max(0,s/7-g/6); sum+=v; if(v>mx){ mx=v; mb=b; } }
+    f[64]=Math.log2(A.bandF[mb]); f[65]=mx/(sum+1e-6); f[66]=L(mx);
+    let z=TM_B; for(let j=0;j<67;j++) z+=TM_W[j]*f[j];
+    if(z<=th) continue;
+    const last=out[out.length-1];
+    if(last && t-last.i<0.07*A.fps){ if(z>last.z) out[out.length-1]={...p,z}; } else out.push({...p,z});
+  }
+  return out;
+}
+
 /* 악기 분류 */
 function detectAll(){
   if(S.ai) return detectAI();
   const A=S.an, s=S.set.sens, fps=A.fps, B=A.B, P=A.P, n=A.n;
   const kickC=pickPeaks(A.fKick, s.kick, 0.11, fps);
   const hatC =pickPeaks(A.fHat, s.hihat, 0.05, fps);
-  const tomC =s.tom>0 ? pickPeaks(A.fTom, s.tom, 0.1, fps) : [];
   // 타격 45~95ms 뒤 (킥의 피치 하강이 끝난 구간) 대역 최대값
   const peak=(t,bands)=>{ let m=0; for(let tt=t+4;tt<=Math.min(n-1,t+8);tt++) for(const b of bands){ const v=P[tt*B+b]; if(v>m) m=v; } return m; };
   // 저역 도약: 직전(70~140ms 전) 대비 레벨 급상승 여부 → 베이스 기타 재타격과 구분
@@ -485,24 +516,21 @@ function detectAll(){
   const rise=(t,bands)=>{ let s=0, c=0; for(const b of bands){ let mx=0; for(let tt=t;tt<=Math.min(n-1,t+2);tt++) mx=Math.max(mx,P[tt*B+b]); let bg=0, bc=0; for(let tt=Math.max(0,t-5);tt<=t-2;tt++){ bg+=P[tt*B+b]; bc++; } s+=Math.max(0,mx-(bc?bg/bc:0)); c+=A.bandBins[b]; } return c?s/c:0; };
   const tomOf=t=>{ let m=0, f=150; for(let tt=t+4;tt<=Math.min(n-1,t+8);tt++) for(const b of A.idx.tomPitch){ const v=P[tt*B+b]; if(v>m){ m=v; f=A.bandF[b]; } } return f>=175?'tom1':f>=135?'tom2':'tom3'; };
   const out={kick:[],snare:[],hihat:[],crash:[],tom1:[],tom2:[],tom3:[]};
-  const R_TOM=1.2, J_TOM=1.25, kicks=[], toms=[], tomLike=[];
+  const R_TOM=1.2, kicks=[];
   for(const c of kickC){
     const lo=peak(c.i,A.idx.low), lm=peak(c.i,A.idx.lm);
-    if(s.tom>0 && lm>R_TOM*lo) tomLike.push(c);
-    else if(jump(c.i,A.idx.low)>=1.5){ kicks.push(c); out.kick.push(c); }
+    if(s.tom>0 && lm>R_TOM*lo) continue;
+    if(jump(c.i,A.idx.low)>=1.5){ kicks.push(c); out.kick.push(c); }
   }
+  const toms=findToms(A, s.tom).filter(c=>!nearest(kicks,c.i,3));   // 킥과 겹치면 킥으로 본다
   const crashRatio=0.4-s.crash/100*0.4, eH=A.eHigh, mean=(a,b)=>{ a=Math.max(0,a); b=Math.min(n-1,b); if(b<a) return 0; let v=0; for(let i=a;i<=b;i++) v+=eH[i]; return v/(b-a+1); };
   const peakHi=t=>{ let m=0; for(let i=t;i<=Math.min(n-1,t+3);i++) m=Math.max(m,eH[i]); return m; };
   const lowest=(a,b)=>{ let m=Infinity; for(let i=a;i<=Math.min(n-1,b);i++) m=Math.min(m,eH[i]); return isFinite(m)?m:0; };
   const isCrash=t=>{ const pk=peakHi(t); return s.crash>0 && pk>1.8*mean(t-8,t-3)+1e-6 && lowest(t+15,t+30)>crashRatio*pk; };
   // 킥과 함께 나오고 고역이 길게 남는 소리는 스네어가 아니라 크래시
   const crashHits=hatC.filter(c=>nearest(kicks,c.i,3) && isCrash(c.i));
-  const snares=findSnares(A, s.snare).filter(c=>!nearest(crashHits,c.i,3)); out.snare.push(...snares);
-  for(const c of [...tomLike, ...tomC].sort((a,b)=>a.i-b.i)){
-    if(nearest(kicks,c.i,3) || nearest(toms,c.i,3) || nearest(snares,c.i,2) || jump(c.i,A.idx.lm)<J_TOM) continue;
-    const lo=peak(c.i,A.idx.low), lm=peak(c.i,A.idx.lm);
-    if(lm>R_TOM*lo){ toms.push(c); out[tomOf(c.i)].push(c); }
-  }
+  const snares=findSnares(A, s.snare).filter(c=>!nearest(crashHits,c.i,3) && !nearest(toms,c.i,2)); out.snare.push(...snares);
+  for(const c of toms) out[tomOf(c.i)].push(c);
   for(const c of hatC){
     if((nearest(snares,c.i,2) || nearest(toms,c.i,2)) && rise(c.i,A.idx.hat) < 1.3*rise(c.i,A.idx.sMid)) continue;
     const t=c.i, pk=peakHi(t);
