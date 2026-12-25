@@ -167,6 +167,7 @@ body.editing main{padding-bottom:340px}
     <div class="sl" style="margin-top:10px"><span>원곡</span><input type="range" id="volOrig" min="0" max="100" value="70"><b></b></div>
     <div class="sl"><span>채보 드럼</span><input type="range" id="volDrum" min="0" max="100" value="80"><b></b></div>
     <label class="chk" title="박마다 딸깍 소리를 냅니다. 마디 첫 박은 높은 소리입니다."><input type="checkbox" id="optMet"> 메트로놈 켜기</label>
+    <label class="chk" title="재생을 누르면 한 마디(4박) 동안 딸깍 소리로 박을 센 뒤 시작합니다."><input type="checkbox" id="optCount"> 카운트인 (시작 전 1마디)</label>
     <div class="sl" id="rowMet"><span>메트로놈</span><input type="range" id="volMet" min="0" max="100" value="70"><b></b></div>
     <div class="row"><label>재생 속도</label><select id="speed"><option value="0.5">50%</option><option value="0.6">60%</option><option value="0.7">70%</option><option value="0.75">75%</option><option value="0.8">80%</option><option value="0.9">90%</option><option value="1" selected>100%</option><option value="1.1">110%</option><option value="1.25">125%</option></select></div>
     <label class="chk"><input type="checkbox" id="optLoop"> 반복 재생</label>
@@ -999,7 +1000,7 @@ async function doPrepareSpeed(){
 }
 async function setSpeed(v){
   const was=P.playing, pos=P.pos; if(was) stopPlayback(false); P.pos=pos;
-  P.rate=+v||1; await prepareSpeed(); if(was) playFrom(P.pos);
+  P.rate=+v||1; await prepareSpeed(); if(was) playFrom(P.pos, null, true);
 }
 function ensureCtx(){
   if(!P.ctx){
@@ -1035,16 +1036,25 @@ function syncLoopUI(reset){
   $('#rowLoop').style.opacity=$('#optLoop').checked?'':'.55';
 }
 function loopChanged(){ syncLoopUI(false); if(P.playing) playFrom(P.pos); }
-function playFrom(from, at){
+function playFrom(from, at, noCount){
   if(!S.hits) return;
-  if(S.audio && !speedBuf()){ prepareSpeed().then(()=>playFrom(from)); return; }
+  if(S.audio && !speedBuf()){ prepareSpeed().then(()=>playFrom(from, null, noCount)); return; }
+  const fresh=at==null && !P.playing && !noCount;   // 멈춘 상태에서 새로 시작할 때만 카운트인
   const R=P.rate, AB=speedBuf();
   // at: 반복할 때 이전 구간이 끝나는 시각. 이전 소리는 그대로 두고 그 시각에 맞춰 이어 붙인다
   if(at!=null){ cancelAnimationFrame(P.raf); P.prevNodes=P.nodes; P.nodes=[]; } else stopPlayback(false);
-  const ctx=ensureCtx(), start=at!=null?Math.max(at,ctx.currentTime+0.01):ctx.currentTime+0.08, L=loopRange();
+  const ctx=ensureCtx(); let start=at!=null?Math.max(at,ctx.currentTime+0.01):ctx.currentTime+0.08, L=loopRange();
   from=Math.max(0,from);
   if(L && (from<L.ts-0.01 || from>=L.te-0.01)) from=L.ts;
   const stopAt=L?L.te:Infinity;
+  P.countEnd=0;
+  if(fresh && $('#optCount').checked && S.mTimes && S.mCount){
+    // 카운트인: 시작 위치가 든 마디의 박 길이로 4번 딸깍(첫 박은 높은 소리), 그 뒤에 음악 시작
+    let m=0; for(let i=0;i<S.mCount;i++) if(from>=S.mTimes[i]-0.01) m=i;
+    const bl=(S.mTimes[m+1]-S.mTimes[m])/4/R;
+    for(let j=0;j<4;j++){ const nd=ctx.createBufferSource(); nd.buffer=P.bufs[j?'met':'metHi']; nd.connect(P.gMet); nd.start(start+j*bl); P.nodes.push(nd); }
+    P.countStart=start; P.countBeat=bl; start+=4*bl; P.countEnd=start;
+  }
   if(S.audio && from<S.audio.duration){ const s=ctx.createBufferSource(); s.buffer=AB; s.connect(P.gOrig); if(L) s.start(start,from/R,Math.max(0.01,(Math.min(L.te,S.audio.duration)-from)/R)); else s.start(start,from/R); P.nodes.push(s); }
   let lastT=0;
   for(let i=0;i<S.mCount;i++){
@@ -1074,6 +1084,7 @@ function playFrom(from, at){
     if(cur>=P.end){ stopPlayback(true); return; }
     let m=-1; if(S.mTimes){ for(let i=0;i<S.mCount;i++) if(P.pos>=S.mTimes[i] && P.pos<S.mTimes[i+1]){ m=i; break; } }
     if(m!==playMeasure){ playMeasure=m; updateOverlays(); if(m>=0 && $('#optFollow').checked) followScroll(m); }
+    if(ctx.currentTime<P.countEnd){ $('#timeInfo').textContent=`카운트인 ${Math.min(4,1+Math.floor((ctx.currentTime-P.countStart)/P.countBeat))} / 4`; P.raf=requestAnimationFrame(loop); return; }
     $('#timeInfo').textContent=`${fmtTime(P.pos)} / ${fmtTime(P.end)}${m>=0?` · 마디 ${m+1}`:''}${L?` · 반복 ${L.a+1}~${L.b+1}`:''}${R!==1?` · ${Math.round(R*100)}%`:''}`;
     P.raf=requestAnimationFrame(loop);
   };
@@ -1497,7 +1508,9 @@ $('#optRepeat').addEventListener('change',e=>{ S.set.repeat=e.target.checked; re
 $('#btnPlay').onclick=togglePlay;
 $('#btnStop').onclick=()=>stopPlayback(true);
 $('#speed').addEventListener('change',e=>setSpeed(e.target.value));
-$('#optMet').addEventListener('change',()=>{ $('#rowMet').style.opacity=$('#optMet').checked?'':'.55'; if(P.playing) playFrom(P.pos); });
+const metDim=()=>{ $('#rowMet').style.opacity=($('#optMet').checked||$('#optCount').checked)?'':'.55'; };   // 메트로놈·카운트인이 같은 음량을 쓴다
+$('#optMet').addEventListener('change',()=>{ metDim(); if(P.playing) playFrom(P.pos); });
+$('#optCount').addEventListener('change',metDim);
 $('#rowMet').style.opacity='.55';
 $('#optLoop').addEventListener('change',loopChanged);
 ['#loopFrom','#loopTo'].forEach(s=>$(s).addEventListener('change',()=>{ $('#optLoop').checked=true; loopChanged(); }));
