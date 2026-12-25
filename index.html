@@ -43,6 +43,19 @@ input[type=range]{flex:1;accent-color:var(--accent)}
 .info{font-size:12.5px;background:#f6f8fc;border-radius:8px;padding:8px 10px;margin-top:8px;line-height:1.6}
 .btns{display:flex;gap:6px;flex-wrap:wrap}
 .btns.g2{display:grid;grid-template-columns:1fr 1fr}
+#histBox{margin-top:10px;border-top:1px solid var(--line);padding-top:8px}
+#histBox h4{margin:0 0 4px;font-size:12.5px;color:var(--muted);font-weight:600;display:flex;justify-content:space-between}
+#histBox h4 small{font-weight:400;font-size:11px}
+#histList{list-style:none;margin:0;padding:0;max-height:260px;overflow:auto}
+#histList li{display:flex;align-items:stretch;border-radius:7px}
+#histList li+li{border-top:1px solid #f0f1f4}
+#histList li.cur{background:var(--accent2)}
+#histList .hOpen{flex:1;min-width:0;text-align:left;border:0;background:none;padding:7px 8px;display:flex;flex-direction:column;gap:2px;white-space:normal;border-radius:7px}
+#histList .hOpen b{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+#histList .hOpen small{color:var(--muted);font-size:11.5px}
+#histList .hOpen i{font-style:normal;color:var(--accent);font-weight:700}
+#histList .hDel{border:0;background:none;color:var(--muted);padding:0 8px;min-width:40px;border-radius:7px}
+#histList .hDel:hover{color:#c92a2a}
 details summary{cursor:pointer;color:var(--muted);font-size:12.5px;margin-top:6px}
 .time{font-variant-numeric:tabular-nums;font-size:12.5px;color:var(--muted)}
 main{padding:24px 24px 60px;overflow:auto}
@@ -112,6 +125,10 @@ body.editing main{padding-bottom:340px}
     <div class="btns g2" style="margin-top:8px"><button id="btnDemo">데모 비트로 체험</button><button id="btnProj" title="Python 딥러닝 엔진이 만든 .drumscore.json">AI 분석 결과 열기</button></div>
     <input type="file" id="projFile" style="position:absolute;left:-9999px;width:1px;height:1px;opacity:0" tabindex="-1" aria-hidden="true">
     <div class="muted" id="fileInfo">파일은 이 컴퓨터의 브라우저 안에서만 분석되며 어디에도 업로드되지 않습니다.</div>
+    <div id="histBox" hidden>
+      <h4><span>최근 분석</span><small>이 기기에만 저장</small></h4>
+      <ul id="histList"></ul>
+    </div>
   </section>
 
   <section class="card off" id="cardAdj">
@@ -823,6 +840,7 @@ function refresh(){
   $('#anInfo').innerHTML=S.hits?`감지 템포 <b>${Math.round(S.bpm)} BPM</b> · <b>${S.mCount}</b>마디 · 타격 <b>${hitCount()}</b>개${S.edited?' · <span style="color:#e8590c">수정됨</span>':''}`:'';
   $('#status').textContent=S.hits?`${S.set.title||''}  ·  ${Math.round(S.bpm)} BPM · ${S.mCount}마디`:'';
   if(S.sel>=0 && !$('#editor').classList.contains('hidden')) buildEditor();
+  histTouch();
 }
 
 /* =====================================================================
@@ -1105,20 +1123,30 @@ function setModeUI(){
   $('#rowRhythm').style.display=$('#rhythmNote').style.display=S.ai?'none':''; $('#rhythm').value=S.set.rhythm;
   document.querySelectorAll('[data-sens]').forEach(r=>{ r.value=S.set.sens[r.dataset.sens]; r.nextElementSibling.textContent=r.value; });
 }
-function finishAnalysis(){
-  S.det=detectAll(); buildHits();
-  const od=offsetFromDownbeats(); S.offset=od!=null?od:autoOffset(); recomputeRange();
+function showScore(){
   S.edited=false; closeEditor(); P.pos=0; playMeasure=-1;
   ['#cardAdj','#cardScore','#cardPlay','#cardExport'].forEach(s=>$(s).classList.remove('off'));
   $('#bpm').value=S.bpm; $('#title').value=S.set.title; setModeUI();
+  $('#perLine').value=S.set.perLine; $('#optLegend').checked=S.set.legend; $('#optRepeat').checked=S.set.repeat;
   refresh();
-  $('#timeInfo').textContent=`0:00 / ${fmtTime(S.audio?S.audio.duration:S.an.duration)}`;
+  $('#timeInfo').textContent=`0:00 / ${fmtTime(S.audio?S.audio.duration:(S.an?S.an.duration:0))}`;
+}
+function finishAnalysis(){
+  H.id=null;   // 새 분석: 이전 기록에 덮어쓰지 않게
+  S.det=detectAll(); buildHits();
+  const od=offsetFromDownbeats(); S.offset=od!=null?od:autoOffset(); recomputeRange();
+  showScore();
+  histBegin();
   if(S.isDemo) demoReport();
   toast(S.mCount?`채보 완료${S.ai?' (AI)':''}: ${Math.round(S.bpm)} BPM, ${S.mCount}마디`:'드럼 타격을 찾지 못했습니다. 감도를 높여 보세요.');
 }
 /* Python 딥러닝 엔진의 프로젝트(.drumscore.json) 불러오기 */
 function decodeU8(b64, scale){ const s=atob(b64), a=new Float32Array(s.length); for(let i=0;i<s.length;i++) a[i]=s.charCodeAt(i)*scale; return a; }
 async function loadProject(pj, audioBuf){
+  setupProject(pj, audioBuf); H.pj=pj;
+  finishAnalysis();
+}
+function setupProject(pj, audioBuf){
   if(!pj || pj.format!=='drumscore-project' || !Array.isArray(pj.act) || pj.act.length!==5) throw new Error('드럼 악보 메이커 AI 분석 결과 파일이 아닙니다.');
   stopPlayback(true);
   const fps=pj.fps||100, act=pj.act.map(b=>decodeU8(b,1/255)), T=act[0].length;
@@ -1134,16 +1162,16 @@ async function loadProject(pj, audioBuf){
   else { S.bpm=estimateTempo(env,fps); S.beats=trackBeats(S.an,S.bpm); }
   const esc=x=>String(x).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';'), eng=S.ai.engine, meterNote=pj.meter && pj.meter!==4 ? `<br><span style="color:#e8590c">감지된 박자 ${esc(pj.meter)}/4 — 악보는 4/4로 표기됩니다.</span>`:'';
   $('#fileInfo').innerHTML=`<b>AI 분석 결과</b> · ${(pj.audioName||'').replace(/[<>&]/g,'')}<br>${fmtTime(duration)} · 채보 ${esc(eng.drums||'ADTOF')} · 박 ${esc(eng.beats||'')}${S.audio?'':'<br>원곡 파일을 끌어다 놓으면 함께 들을 수 있습니다.'}${meterNote}`;
-  finishAnalysis();
 }
 async function attachAudio(file){
   busy('원곡 연결 중…',30); await yieldUI();
-  try{ S.audio=await ensureCtx().decodeAudioData(await file.arrayBuffer()); $('#fileInfo').innerHTML+=`<br>원곡 연결됨: ${file.name.replace(/[<>&]/g,'')}`; $('#timeInfo').textContent=`0:00 / ${fmtTime(S.audio.duration)}`; toast('원곡을 연결했습니다. 재생해 비교해 보세요.'); }
+  try{ const ab=await file.arrayBuffer(), keep=ab.slice(0); S.audio=await ensureCtx().decodeAudioData(ab); H.bytes=keep; H.type=file.type||''; histAttachAudio(); $('#fileInfo').innerHTML+=`<br>원곡 연결됨: ${file.name.replace(/[<>&]/g,'')}`; $('#timeInfo').textContent=`0:00 / ${fmtTime(S.audio.duration)}`; toast('원곡을 연결했습니다. 재생해 비교해 보세요.'); }
   catch(e){ toast('이 오디오 파일을 읽을 수 없습니다.'); }
   unbusy();
 }
 async function loadProjectFile(file){
   busy('AI 분석 결과 여는 중…',20); await yieldUI();
+  H.bytes=null; H.type='';
   try{
     let pj;
     try{ pj=JSON.parse((await file.text()).replace(/^\uFEFF/,'')); }
@@ -1160,8 +1188,8 @@ async function loadFromURL(){
   busy('AI 분석 결과 불러오는 중…',10);
   try{
     const pj=await (await fetch(q.get('project'),{cache:'no-store'})).json();
-    let buf=null;
-    if(q.get('audio')){ busy('원곡 불러오는 중…',50); try{ buf=await ensureCtx().decodeAudioData(await (await fetch(q.get('audio'),{cache:'no-store'})).arrayBuffer()); }catch(e){ console.warn(e); toast('원곡을 브라우저에서 재생할 수 없는 형식입니다. 악보는 정상입니다.',4500); } }
+    let buf=null; H.bytes=null; H.type='';
+    if(q.get('audio')){ busy('원곡 불러오는 중…',50); try{ const r=await fetch(q.get('audio'),{cache:'no-store'}), ab=await r.arrayBuffer(), keep=ab.slice(0); buf=await ensureCtx().decodeAudioData(ab); H.bytes=keep; H.type=r.headers.get('content-type')||''; }catch(e){ console.warn(e); toast('원곡을 브라우저에서 재생할 수 없는 형식입니다. 악보는 정상입니다.',4500); } }
     await loadProject(pj, buf);
   }catch(e){ console.error(e); toast('AI 분석 결과를 불러오지 못했습니다: '+e.message,5000); }
   unbusy();
@@ -1173,8 +1201,9 @@ async function loadFile(file){
   stopPlayback(true);
   busy('파일 읽는 중…',1); await yieldUI();
   try{
-    const ab=await file.arrayBuffer();
+    const ab=await file.arrayBuffer(), keep=ab.slice(0);
     const buf=await ensureCtx().decodeAudioData(ab);
+    H.bytes=keep; H.type=file.type||'';
     if(buf.duration>12*60+5){ unbusy(); return toast('12분 이하의 파일만 분석할 수 있습니다.',4000); }
     S.audio=buf; S.name=file.name; S.isDemo=false; S.truth=null; S.ai=null; S.set.rhythm='hihat'; S.set.sens={kick:55,snare:50,hihat:50,tom:35,crash:45};
     S.set.title=file.name.replace(/\.[^.]+$/,'');
@@ -1186,6 +1215,124 @@ function confirmLoseEdits(){
   if(!S.edited) return Promise.resolve(true);
   return new Promise(res=>{ const d=$('#dlgLose'); d.returnValue=''; d.onclose=()=>res(d.returnValue==='ok'); d.showModal(); });
 }
+
+/* =====================================================================
+   최근 분석 기록 — 브라우저 IndexedDB 에 악보 상태(고친 내용 포함)와 원곡을 보관
+   items: 목록·악보 상태(작음) / data: `${id}:audio` 원곡, `${id}:pj` AI 분석 결과(큼)
+   ===================================================================== */
+const HIST_MAX=20;
+const H={db:null, tried:false, id:null, bytes:null, type:'', pj:null, timer:0};
+const escH=x=>String(x==null?'':x).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+function idbReq(r){ return new Promise((res,rej)=>{ r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error); }); }
+function txDone(tx){ return new Promise((res,rej)=>{ tx.oncomplete=()=>res(); tx.onerror=tx.onabort=()=>rej(tx.error); }); }
+async function histDB(){
+  if(H.db||H.tried) return H.db; H.tried=true;
+  try{
+    const r=indexedDB.open('drum-score-maker-history',1);
+    r.onupgradeneeded=()=>{ const db=r.result; db.createObjectStore('items',{keyPath:'id'}); db.createObjectStore('data'); };
+    H.db=await idbReq(r);
+  }catch(e){ console.warn('최근 분석 기록을 쓸 수 없는 환경입니다', e); H.db=null; }
+  return H.db;
+}
+async function histAll(){
+  const db=await histDB(); if(!db) return [];
+  try{ return (await idbReq(db.transaction('items').objectStore('items').getAll())).sort((a,b)=>b.used-a.used); }catch(e){ return []; }
+}
+function histState(){ return { hits:S.hits.slice(), totalSteps:S.totalSteps, beats:Array.from(S.beats), bpm:S.bpm, offset:S.offset, edited:S.edited, set:JSON.parse(JSON.stringify(S.set)) }; }
+function histMeta(){ return { title:S.set.title||S.name||'드럼 악보', bpm:S.bpm, mCount:S.mCount, duration:S.audio?S.audio.duration:(S.an?S.an.duration:0) }; }
+function histQuota(e){ if(e && (e.name==='QuotaExceededError' || /quota/i.test(e.message||''))) toast('저장 공간이 부족해 최근 분석에 저장하지 못했습니다. 목록에서 오래된 기록을 지워 주세요.',5000); else console.warn(e); }
+async function histBegin(){
+  const kind=S.ai?'ai':'web', bytes=H.bytes, pj=S.ai?H.pj:null;
+  if(S.isDemo || !S.hits || !S.mCount) return;
+  const db=await histDB(); if(!db) return;
+  try{
+    const key=kind+'|'+S.name+'|'+(bytes?bytes.byteLength:0)+'|'+Math.round(histMeta().duration*10);
+    const list=await histAll(), same=list.find(x=>x.key===key && !x.state.edited);   // 고친 기록은 덮어쓰지 않고 새로 남김
+    const id=same?same.id:Date.now().toString(36)+Math.random().toString(36).slice(2,7), now=Date.now();
+    const tx=db.transaction(['items','data'],'readwrite');
+    tx.objectStore('items').put({id, key, kind, name:S.name, created:same?same.created:now, used:now, hasAudio:!!bytes, audioType:H.type||'', ...histMeta(), state:histState()});
+    const d=tx.objectStore('data');
+    if(bytes) d.put(bytes, id+':audio'); else d.delete(id+':audio');
+    if(pj) d.put(pj, id+':pj'); else d.delete(id+':pj');
+    await txDone(tx); H.id=id;
+    const old=(await histAll()).slice(HIST_MAX);
+    if(old.length){ const t2=db.transaction(['items','data'],'readwrite'); old.forEach(x=>{ t2.objectStore('items').delete(x.id); t2.objectStore('data').delete(x.id+':audio'); t2.objectStore('data').delete(x.id+':pj'); }); await txDone(t2); }
+  }catch(e){ histQuota(e); }
+  histRender();
+}
+function histTouch(){ if(!H.id || !S.hits) return; clearTimeout(H.timer); H.timer=setTimeout(histSave,700); }
+async function histSave(){
+  const id=H.id, db=await histDB(); if(!id || !db || !S.hits) return;
+  try{
+    const tx=db.transaction('items','readwrite'), st=tx.objectStore('items');
+    const meta=histMeta(), state=histState();
+    st.get(id).onsuccess=e=>{ const rec=e.target.result; if(rec) st.put(Object.assign(rec, meta, {state, used:Date.now()})); };
+    await txDone(tx);
+  }catch(e){ histQuota(e); }
+  histRender();
+}
+async function histAttachAudio(){
+  const id=H.id, db=await histDB(); if(!id || !db || !H.bytes) return;
+  try{
+    const tx=db.transaction(['items','data'],'readwrite'), st=tx.objectStore('items');
+    tx.objectStore('data').put(H.bytes, id+':audio');
+    st.get(id).onsuccess=e=>{ const rec=e.target.result; if(rec) st.put(Object.assign(rec, {hasAudio:true, audioType:H.type, duration:S.audio.duration})); };
+    await txDone(tx);
+  }catch(e){ histQuota(e); }
+  histRender();
+}
+async function histDelete(id){
+  const db=await histDB(); if(!db) return;
+  try{ const tx=db.transaction(['items','data'],'readwrite'); tx.objectStore('items').delete(id); tx.objectStore('data').delete(id+':audio'); tx.objectStore('data').delete(id+':pj'); await txDone(tx); }catch(e){ console.warn(e); }
+  if(H.id===id) H.id=null;
+  histRender();
+}
+function histDate(t){
+  const d=new Date(t), n=new Date(), p=x=>String(x).padStart(2,'0');
+  return d.toDateString()===n.toDateString() ? `오늘 ${p(d.getHours())}:${p(d.getMinutes())}` : `${d.getFullYear()!==n.getFullYear()?d.getFullYear()+'. ':''}${d.getMonth()+1}. ${d.getDate()}.`;
+}
+async function histRender(){
+  const list=await histAll(), box=$('#histBox');
+  box.hidden=!list.length;
+  $('#histList').innerHTML=list.map(x=>`<li data-id="${escH(x.id)}"${x.id===H.id?' class="cur"':''}><button class="hOpen" title="${escH(x.name)}"><b>${escH(x.title)}</b><small>${x.kind==='ai'?'<i>AI</i> · ':''}${histDate(x.used)} · ${Math.round(x.bpm)} BPM · ${x.mCount}마디${x.state&&x.state.edited?' · 수정됨':''}${x.hasAudio?'':' · 원곡 없음'}</small></button><button class="hDel" title="기록 삭제" aria-label="${escH(x.title)} 기록 삭제">✕</button></li>`).join('');
+}
+async function histOpen(id){
+  const db=await histDB(); if(!db) return;
+  stopPlayback(true); busy('최근 분석 여는 중…',20); await yieldUI();
+  try{
+    const tx=db.transaction(['items','data']);
+    const [rec,bytes,pj]=await Promise.all([idbReq(tx.objectStore('items').get(id)), idbReq(tx.objectStore('data').get(id+':audio')), idbReq(tx.objectStore('data').get(id+':pj'))]);
+    if(!rec) throw new Error('기록을 찾을 수 없습니다.');
+    let buf=null;
+    if(bytes){ busy('원곡 불러오는 중…',55); await yieldUI(); try{ buf=await ensureCtx().decodeAudioData(bytes.slice(0)); }catch(e){ console.warn(e); } }
+    if(rec.kind==='ai' && pj){ setupProject(pj, buf); H.pj=pj; }
+    else { S.ai=null; S.an=null; S.det=null; S.audio=buf; S.name=rec.name; S.isDemo=false; S.truth=null; H.pj=null; }
+    const st=rec.state;
+    S.set=JSON.parse(JSON.stringify(st.set)); S.bpm=st.bpm; S.beats=st.beats.slice(); S.totalSteps=st.totalSteps; S.hits=new Uint8Array(st.hits); S.offset=st.offset;
+    recomputeRange();
+    H.id=id; H.bytes=bytes||null; H.type=rec.audioType||'';
+    showScore();
+    S.edited=!!st.edited; refresh();
+    $('#fileInfo').innerHTML=`<b>최근 분석${rec.kind==='ai'?' (AI)':''}</b> · ${escH(rec.name)}<br>${fmtTime(rec.duration)} · ${histDate(rec.created)} 분석${buf?'':'<br>원곡 파일을 끌어다 놓으면 함께 들을 수 있습니다.'}`;
+    toast(`${rec.title} — ${Math.round(S.bpm)} BPM, ${S.mCount}마디${buf?'':' (원곡 없음)'}`);
+  }catch(e){ console.error(e); toast('기록을 열 수 없습니다: '+(e.message||e),4500); }
+  unbusy();
+}
+/* 기록에서 연 웹 분석은 스펙트럼 분석 결과를 저장하지 않으므로, 감도·템포를 바꿀 때 원곡으로 다시 계산 */
+async function ensureAn(){
+  if(S.an) return true;
+  if(!S.audio){ toast('원곡이 없어 다시 채보할 수 없습니다. 노래 파일을 넣어 주세요.',4500); return false; }
+  busy('다시 채보할 준비 중…',2); await yieldUI();
+  try{ S.an=await analyzeAudio(S.audio,(m,p)=>busy(m,p)); return true; }
+  catch(e){ console.error(e); toast('분석 중 오류가 발생했습니다: '+e.message,5000); return false; }
+  finally{ unbusy(); }
+}
+$('#histList').addEventListener('click',e=>{
+  const li=e.target.closest('li'); if(!li) return;
+  if(e.target.closest('.hDel')) histDelete(li.dataset.id);
+  else if(e.target.closest('.hOpen')) histOpen(li.dataset.id);
+});
+histRender();
 
 $('#file').addEventListener('change',e=>{ loadFile(e.target.files[0]); e.target.value=''; });
 const drop=$('#drop');
@@ -1203,11 +1350,11 @@ $('#btnDemo').onclick=async()=>{
 
 // 분석 조정
 document.querySelectorAll('[data-sens]').forEach(r=>{ const k=r.dataset.sens, b=r.nextElementSibling; r.value=S.set.sens[k]; b.textContent=r.value; r.addEventListener('input',()=>{ S.set.sens[k]=+r.value; b.textContent=r.value; }); });
-async function redetect(){ if(!S.an||!await confirmLoseEdits()) return false; S.det=detectAll(); buildHits(); recomputeRange(); S.edited=false; if(S.sel>=S.mCount) closeEditor(); refresh(); toast(`다시 채보했습니다: 타격 ${hitCount()}개`); return true; }
+async function redetect(){ if(!S.hits||!await ensureAn()||!await confirmLoseEdits()) return false; S.det=detectAll(); buildHits(); recomputeRange(); S.edited=false; if(S.sel>=S.mCount) closeEditor(); refresh(); toast(`다시 채보했습니다: 타격 ${hitCount()}개`); return true; }
 $('#btnRedetect').onclick=redetect;
 $('#rhythm').addEventListener('change',async e=>{ const old=S.set.rhythm; S.set.rhythm=e.target.value; if(!await redetect()){ S.set.rhythm=old; e.target.value=old; } });
 async function applyBpm(v){
-  if(!S.an) return; v=+v; if(!(v>=40&&v<=260)) return toast('템포는 40~260 사이로 입력하세요.');
+  if(!S.hits||!await ensureAn()) return; v=+v; if(!(v>=40&&v<=260)) return toast('템포는 40~260 사이로 입력하세요.');
   if(!await confirmLoseEdits()){ $('#bpm').value=S.bpm; return; }
   stopPlayback(true);
   S.bpm=Math.round(v*10)/10; $('#bpm').value=S.bpm; S.beats=trackBeats(S.an,S.bpm); if(S.ai) S.det=detectAll(); buildHits(); const od=offsetFromDownbeats(); S.offset=od!=null?od:autoOffset(); recomputeRange(); S.edited=false; closeEditor(); refresh();
