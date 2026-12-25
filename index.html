@@ -166,6 +166,9 @@ body.editing main{padding-bottom:340px}
     <div class="btns g2"><button class="primary" id="btnPlay">▶ 재생</button><button id="btnStop">⏹ 처음으로</button></div>
     <div class="sl" style="margin-top:10px"><span>원곡</span><input type="range" id="volOrig" min="0" max="100" value="70"><b></b></div>
     <div class="sl"><span>채보 드럼</span><input type="range" id="volDrum" min="0" max="100" value="80"><b></b></div>
+    <label class="chk"><input type="checkbox" id="optLoop"> 반복 재생</label>
+    <div class="row" id="rowLoop"><label>반복 구간</label>마디 <input type="number" id="loopFrom" min="1" value="1" style="width:58px"> ~ <input type="number" id="loopTo" min="1" value="1" style="width:58px"></div>
+    <div class="btns g2"><button id="loopAll">전체 곡</button><button id="loopSel" title="악보에서 마디를 눌러 편집기를 연 뒤 누르세요">편집 중인 마디</button></div>
     <label class="chk"><input type="checkbox" id="optFollow" checked> 재생 위치 따라 스크롤</label>
     <div class="time" id="timeInfo">0:00 / 0:00</div>
   </section>
@@ -868,6 +871,7 @@ function refresh(){
   $('#anInfo').innerHTML=S.hits?`감지 템포 <b>${Math.round(S.bpm)} BPM</b> · <b>${S.mCount}</b>마디 · 타격 <b>${hitCount()}</b>개${S.edited?' · <span style="color:#e8590c">수정됨</span>':''}`:'';
   $('#status').textContent=S.hits?`${S.set.title||''}  ·  ${Math.round(S.bpm)} BPM · ${S.mCount}마디`:'';
   if(S.sel>=0 && !$('#editor').classList.contains('hidden')) buildEditor();
+  syncLoopUI(false);
   histTouch();
 }
 
@@ -955,12 +959,29 @@ function ensureCtx(){
 function applyVolumes(){ if(!P.ctx) return; P.gOrig.gain.value=(+$('#volOrig').value/100)**1.5; P.gDrum.gain.value=(+$('#volDrum').value/100)**1.5; }
 function sndId(k,v){ const id=INST[k].id; return id==='hihat'&&v===2?'hihatOpen':id; }
 function previewSound(k,v){ const ctx=ensureCtx(), s=ctx.createBufferSource(); s.buffer=P.bufs[sndId(k,v)]; const g=ctx.createGain(); g.gain.value=0.8; s.connect(g); g.connect(ctx.destination); s.start(); }
-function playFrom(from){
+/* 반복 재생 구간: 켜져 있으면 {a,b(마디 번호, 0부터), ts,te(초)} */
+function loopRange(){
+  if(!$('#optLoop').checked || !S.mCount || !S.mTimes) return null;
+  const n=S.mCount, cl=v=>Math.min(n,Math.max(1,Math.round(+v)||1));
+  let a=cl($('#loopFrom').value), b=cl($('#loopTo').value); if(b<a) [a,b]=[b,a];
+  const ts=Math.max(0,S.mTimes[a-1]), te=S.mTimes[b];
+  return te>ts+0.05 ? {a:a-1,b:b-1,ts,te} : null;
+}
+function syncLoopUI(reset){
+  const n=Math.max(1,S.mCount||1);
+  for(const s of ['#loopFrom','#loopTo']){ const e=$(s); e.max=n; if(reset) e.value=s==='#loopFrom'?1:n; else if(+e.value>n) e.value=n; }
+  $('#rowLoop').style.opacity=$('#optLoop').checked?'':'.55';
+}
+function loopChanged(){ syncLoopUI(false); if(P.playing) playFrom(P.pos); }
+function playFrom(from, at){
   if(!S.hits) return;
-  stopPlayback(false);
-  const ctx=ensureCtx(), start=ctx.currentTime+0.08;
+  // at: 반복할 때 이전 구간이 끝나는 시각. 이전 소리는 그대로 두고 그 시각에 맞춰 이어 붙인다
+  if(at!=null){ cancelAnimationFrame(P.raf); P.prevNodes=P.nodes; P.nodes=[]; } else stopPlayback(false);
+  const ctx=ensureCtx(), start=at!=null?Math.max(at,ctx.currentTime+0.01):ctx.currentTime+0.08, L=loopRange();
   from=Math.max(0,from);
-  if(S.audio && from<S.audio.duration){ const s=ctx.createBufferSource(); s.buffer=S.audio; s.connect(P.gOrig); s.start(start,from); P.nodes.push(s); }
+  if(L && (from<L.ts-0.01 || from>=L.te-0.01)) from=L.ts;
+  const stopAt=L?L.te:Infinity;
+  if(S.audio && from<S.audio.duration){ const s=ctx.createBufferSource(); s.buffer=S.audio; s.connect(P.gOrig); if(L) s.start(start,from,Math.max(0.01,Math.min(L.te,S.audio.duration)-from)); else s.start(start,from); P.nodes.push(s); }
   let lastT=0;
   for(let i=0;i<S.mCount;i++){
     const b=measureBase(i);
@@ -969,7 +990,7 @@ function playFrom(from){
       for(let k=0;k<NI;k++){
         const v=getHit(G,k); if(!v) continue;
         if(t===null) t=stepTime(G);
-        if(t<from-0.005) break;
+        if(t<from-0.005 || t>=stopAt-0.005) break;
         const nd=ctx.createBufferSource(); nd.buffer=P.bufs[sndId(k,v)]; nd.connect(P.gDrum); nd.start(start+t-from); P.nodes.push(nd); lastT=Math.max(lastT,t);
       }
     }
@@ -980,17 +1001,18 @@ function playFrom(from){
   const loop=()=>{
     if(!P.playing) return;
     const cur=P.from+(ctx.currentTime-P.t0); P.pos=Math.max(P.from,cur);
+    if(L && cur>=L.te-0.15){ playFrom(L.ts, P.t0+(L.te-P.from)); return; }   // 구간 끝 → 처음으로 돌아가 계속
     if(cur>=P.end){ stopPlayback(true); return; }
-    let m=-1; if(S.mTimes){ for(let i=0;i<S.mCount;i++) if(cur>=S.mTimes[i] && cur<S.mTimes[i+1]){ m=i; break; } }
+    let m=-1; if(S.mTimes){ for(let i=0;i<S.mCount;i++) if(P.pos>=S.mTimes[i] && P.pos<S.mTimes[i+1]){ m=i; break; } }
     if(m!==playMeasure){ playMeasure=m; updateOverlays(); if(m>=0 && $('#optFollow').checked) followScroll(m); }
-    $('#timeInfo').textContent=`${fmtTime(P.pos)} / ${fmtTime(P.end)}${m>=0?` · 마디 ${m+1}`:''}`;
+    $('#timeInfo').textContent=`${fmtTime(P.pos)} / ${fmtTime(P.end)}${m>=0?` · 마디 ${m+1}`:''}${L?` · 반복 ${L.a+1}~${L.b+1}`:''}`;
     P.raf=requestAnimationFrame(loop);
   };
   P.raf=requestAnimationFrame(loop);
 }
 function stopPlayback(rewind){
-  for(const n of P.nodes){ try{ n.stop(); }catch(e){} try{ n.disconnect(); }catch(e){} }
-  P.nodes=[]; P.playing=false; cancelAnimationFrame(P.raf);
+  for(const n of [...P.nodes, ...(P.prevNodes||[])]){ try{ n.stop(); }catch(e){} try{ n.disconnect(); }catch(e){} }
+  P.nodes=[]; P.prevNodes=[]; P.playing=false; cancelAnimationFrame(P.raf);
   if(rewind){ P.pos=0; playMeasure=-1; updateOverlays(); $('#timeInfo').textContent=`0:00 / ${fmtTime(P.end||(S.audio?S.audio.duration:0))}`; }
   $('#btnPlay').textContent='▶ 재생';
 }
@@ -1163,7 +1185,7 @@ function finishAnalysis(){
   H.id=null;   // 새 분석: 이전 기록에 덮어쓰지 않게
   S.det=detectAll(); buildHits();
   const od=offsetFromDownbeats(); S.offset=od!=null?od:autoOffset(); recomputeRange();
-  showScore();
+  showScore(); syncLoopUI(true);
   histBegin();
   if(S.isDemo) demoReport();
   toast(S.mCount?`채보 완료${S.ai?' (AI)':''}: ${Math.round(S.bpm)} BPM, ${S.mCount}마디`:'드럼 타격을 찾지 못했습니다. 감도를 높여 보세요.');
@@ -1339,7 +1361,7 @@ async function histOpen(id){
     S.set=JSON.parse(JSON.stringify(st.set)); S.bpm=st.bpm; S.beats=st.beats.slice(); S.totalSteps=st.totalSteps; S.hits=new Uint8Array(st.hits); S.offset=st.offset;
     recomputeRange();
     H.id=id; H.bytes=bytes||null; H.type=rec.audioType||'';
-    showScore();
+    showScore(); syncLoopUI(true);
     S.edited=!!st.edited; refresh();
     $('#fileInfo').innerHTML=`<b>최근 분석${rec.kind==='ai'?' (AI)':''}</b> · ${escH(rec.name)}<br>${fmtTime(rec.duration)} · ${histDate(rec.created)} 분석${buf?'':'<br>원곡 파일을 끌어다 놓으면 함께 들을 수 있습니다.'}`;
     toast(`${rec.title} — ${Math.round(S.bpm)} BPM, ${S.mCount}마디${buf?'':' (원곡 없음)'}`);
@@ -1405,6 +1427,15 @@ $('#optRepeat').addEventListener('change',e=>{ S.set.repeat=e.target.checked; re
 // 재생
 $('#btnPlay').onclick=togglePlay;
 $('#btnStop').onclick=()=>stopPlayback(true);
+$('#optLoop').addEventListener('change',loopChanged);
+['#loopFrom','#loopTo'].forEach(s=>$(s).addEventListener('change',()=>{ $('#optLoop').checked=true; loopChanged(); }));
+$('#loopAll').onclick=()=>{ syncLoopUI(true); $('#optLoop').checked=true; loopChanged(); };
+$('#loopSel').onclick=()=>{
+  if(S.sel<0 || $('#editor').classList.contains('hidden')) return toast('악보에서 반복할 마디를 눌러 편집기를 연 뒤 누르세요.');
+  $('#loopFrom').value=$('#loopTo').value=S.sel+1; $('#optLoop').checked=true; loopChanged();
+  if(!P.playing) playFrom(S.mTimes[S.sel]);
+};
+syncLoopUI(false);
 ['#volOrig','#volDrum'].forEach(s=>{ const r=$(s), b=r.nextElementSibling; b.textContent=r.value; r.addEventListener('input',()=>{ b.textContent=r.value; applyVolumes(); }); });
 
 // 내보내기
