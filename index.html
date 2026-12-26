@@ -168,6 +168,7 @@ body.editing main{padding-bottom:340px}
     <div class="btns g2"><button class="primary" id="btnPlay">▶ 재생</button><button id="btnStop">⏹ 처음으로</button></div>
     <div class="sl" style="margin-top:10px"><span>원곡</span><input type="range" id="volOrig" min="0" max="100" value="70"><b></b></div>
     <div class="sl"><span>채보 드럼</span><input type="range" id="volDrum" min="0" max="100" value="80"><b></b></div>
+    <div class="row"><label>드럼 소리</label><select id="drumKit" title="실제 드럼은 녹음한 소리를 쓰고, 타격마다 세기를 다르게 냅니다."><option value="real" selected>실제 드럼</option><option value="synth">합성음</option></select></div>
     <label class="chk" title="박마다 딸깍 소리를 냅니다. 마디 첫 박은 높은 소리입니다."><input type="checkbox" id="optMet"> 메트로놈 켜기</label>
     <label class="chk" title="재생을 누르면 한 마디(4박) 동안 딸깍 소리로 박을 센 뒤 시작합니다."><input type="checkbox" id="optCount"> 카운트인 (시작 전 1마디)</label>
     <div class="sl" id="rowMet"><span>메트로놈</span><input type="range" id="volMet" min="0" max="100" value="70"><b></b></div>
@@ -1246,7 +1247,48 @@ function ensureCtx(){
 }
 function applyVolumes(){ if(!P.ctx) return; P.gOrig.gain.value=(+$('#volOrig').value/100)**1.5; P.gDrum.gain.value=(+$('#volDrum').value/100)**1.5; P.gMet.gain.value=(+$('#volMet').value/100)**1.5; }
 function sndId(k,v){ const id=INST[k].id; return id==='hihat'&&v===2?'hihatOpen':id; }
-function previewSound(k,v){ const ctx=ensureCtx(), s=ctx.createBufferSource(); s.buffer=P.bufs[sndId(k,v)]; const g=ctx.createGain(); g.gain.value=0.8; s.connect(g); g.connect(ctx.destination); s.start(); }
+/* 실제 드럼 소리 (sounds/drumkit.js: 녹음을 이어 붙인 MP3와 위치표). 더블클릭으로 연 파일에서도 읽히도록 스크립트로 불러온다. 없으면 합성음을 쓴다 */
+const KIT={buf:null, map:null, off:0, load:null, bad:false, last:{},
+  // 악기별 [소리 묶음, 음높이 배율, 크기]
+  use:{kick:['kick',1,1], snare:['snare',1,0.8], hihat:['hihat',1,0.2], hihatOpen:['hihatOpen',1,0.24], pedal:['pedal',1,0.12], crash:['crash',1,0.5], ride:['ride',1,0.24], tom1:['tomH',1,0.75], tom2:['tomH',0.78,0.8], tom3:['tomL',0.9,0.9]}};
+function kitOn(){ return $('#drumKit').value==='real'; }
+function loadKit(ctx){
+  if(KIT.buf || KIT.bad) return Promise.resolve();
+  return KIT.load || (KIT.load=(async()=>{
+    try{
+      if(!window.DRUMKIT) await new Promise((ok,no)=>{ const s=document.createElement('script'); s.src='sounds/drumkit.js'; s.onload=ok; s.onerror=()=>no(new Error('드럼 소리 파일 없음')); document.head.appendChild(s); });
+      const b=atob(DRUMKIT.mp3), a=new Uint8Array(b.length); for(let i=0;i<a.length;i++) a[i]=b.charCodeAt(i);
+      const buf=await ctx.decodeAudioData(a.buffer), d=buf.getChannelData(0), n=Math.round(buf.sampleRate*0.15); let m=0;
+      for(let i=1;i<n;i++) if(Math.abs(d[i])>Math.abs(d[m])) m=i;   // 맨 앞 표시 소리로 MP3 디코더마다 다른 지연을 맞춘다
+      if(Math.abs(d[m])<0.05) throw new Error('드럼 소리 파일을 읽을 수 없음');
+      KIT.off=m/buf.sampleRate; KIT.map=DRUMKIT.map; KIT.buf=buf; window.DRUMKIT=null;
+    }catch(e){ console.warn('실제 드럼 소리를 쓰지 못해 합성음으로 재생합니다.',e); KIT.bad=true; $('#drumKit').value='synth'; $('#drumKit').disabled=true; $('#drumKit').title='드럼 소리 파일(sounds/drumkit.js)을 찾지 못해 합성음으로 재생합니다.'; }
+    finally{ KIT.load=null; }
+  })());
+}
+/* 타격 세기 0~1. AI 채보의 타격 확률은 고스트 노트와 보통 타격을 잘 구분하므로 곡 안의 큰 값에 견주어 쓴다. 근거가 없으면 보통 세기 */
+function hitVelocity(){
+  const A=S.ai, col={kick:0,snare:1,tom1:2,tom2:2,tom3:2,hihat:3,pedal:3,crash:4,ride:4}, low={kick:0.65,snare:0.15,hihat:0.5,pedal:0.6,tom1:0.55,tom2:0.55,tom3:0.55,crash:0.7,ride:0.5};
+  const raw=(G,c)=>{ const i=Math.round(stepTime(G)*A.fps); let m=0; for(let j=Math.max(0,i-6);j<=Math.min(A.act[c].length-1,i+6);j++) m=Math.max(m,A.act[c][j]); return m; };
+  const ref=[]; if(A) for(let c=0;c<5;c++){ const v=[]; for(let G=0;G<S.totalSteps;G++) for(let k=0;k<NI;k++) if(col[INST[k].id]===c && S.hits[G*NI+k]){ v.push(raw(G,c)); break; } v.sort((a,b)=>a-b); ref[c]=v.length?v[Math.floor((v.length-1)*0.8)]:0; }
+  return (G,k)=>{
+    const id=INST[k].id, c=col[id]; let v=0.8;
+    if(A && c!=null && ref[c]>0.05){ const r=Math.min(1.1,raw(G,c)/ref[c]); if(r>0.05) v=low[id]+(0.92-low[id])*r; }
+    if(id==='hihat' || id==='ride') v+=((G%4)+4)%4===0?0.04:-0.05;   // 박 머리를 조금 세게
+    const h=Math.sin(G*12.9898+k*78.233)*43758.5453; return clamp(v+((h-Math.floor(h))-0.5)*0.06, 0.1, 1);   // 사람 손처럼 조금씩 다르게(같은 자리는 늘 같음)
+  };
+}
+/* 한 번 치기. 실제 드럼이면 세기에 맞는 녹음을 번갈아 고른다. 돌려준 노드는 stop/disconnect 할 수 있다 */
+function strike(ctx, dest, k, v, when, vel){
+  const id=sndId(k,v), nd=ctx.createBufferSource(), u=KIT.use[id];
+  if(!kitOn() || !KIT.buf || !u){ nd.buffer=P.bufs[id]; nd.connect(dest); nd.start(when); return nd; }
+  const L=KIT.map[u[0]], y=Math.min(L.length-1, Math.floor(clamp((vel-0.2)/0.7,0,0.999)*L.length)), n=L[y].length;
+  let r=Math.floor(Math.random()*n); if(n>1 && r===KIT.last[id]) r=(r+1)%n; KIT.last[id]=r;
+  const [at,len,fix]=L[y][r], g=ctx.createGain(); g.gain.value=3.4*fix*u[2]*Math.pow(vel,1.6);
+  nd.buffer=KIT.buf; nd.playbackRate.value=u[1]; nd.connect(g); g.connect(dest); nd.start(when, KIT.off+at, len); nd.env=g; return nd;
+}
+function choke(nd, when){ if(nd && nd.env){ nd.env.gain.setTargetAtTime(0, when, 0.018); } }   // 하이햇을 닫으면 열린 소리가 멎는다
+function previewSound(k,v){ const ctx=ensureCtx(); if(kitOn()&&!KIT.buf&&!KIT.bad){ loadKit(ctx).then(()=>previewSound(k,v)); return; } if(kitOn()){ const g=ctx.createGain(); g.gain.value=0.8; g.connect(ctx.destination); strike(ctx,g,k,v,ctx.currentTime,0.8); return; } const s=ctx.createBufferSource(); s.buffer=P.bufs[sndId(k,v)]; const g=ctx.createGain(); g.gain.value=0.8; s.connect(g); g.connect(ctx.destination); s.start(); }
 /* 반복 재생 구간: 켜져 있으면 {a,b(마디 번호, 0부터), ts,te(초)} */
 function loopRange(){
   if(!$('#optLoop').checked || !S.mCount || !S.mTimes) return null;
@@ -1264,6 +1306,7 @@ function loopChanged(){ syncLoopUI(false); if(P.playing) playFrom(P.pos); }
 function playFrom(from, at, noCount){
   if(!S.hits) return;
   if(S.audio && !speedBuf()){ prepareSpeed().then(()=>playFrom(from, null, noCount)); return; }
+  if(kitOn() && !KIT.buf && !KIT.bad){ const c=ensureCtx(); loadKit(c).then(()=>playFrom(from, null, noCount)); return; }
   const fresh=at==null && !P.playing && !noCount;   // 멈춘 상태에서 새로 시작할 때만 카운트인
   const R=P.rate, AB=speedBuf();
   // at: 반복할 때 이전 구간이 끝나는 시각. 이전 소리는 그대로 두고 그 시각에 맞춰 이어 붙인다
@@ -1281,7 +1324,7 @@ function playFrom(from, at, noCount){
     P.countStart=start; P.countBeat=bl; start+=4*bl; P.countEnd=start;
   }
   if(S.audio && from<S.audio.duration){ const s=ctx.createBufferSource(); s.buffer=AB; s.connect(P.gOrig); if(L) s.start(start,from/R,Math.max(0.01,(Math.min(L.te,S.audio.duration)-from)/R)); else s.start(start,from/R); P.nodes.push(s); }
-  let lastT=0;
+  let lastT=0, open=null; const vel=hitVelocity();
   for(let i=0;i<S.mCount;i++){
     const b=measureBase(i);
     for(let s=0;s<16;s++){
@@ -1290,7 +1333,8 @@ function playFrom(from, at, noCount){
         const v=getHit(G,k); if(!v) continue;
         if(t===null) t=stepTime(G);
         if(t<from-0.005 || t>=stopAt-0.005) break;
-        const nd=ctx.createBufferSource(); nd.buffer=P.bufs[sndId(k,v)]; nd.connect(P.gDrum); nd.start(start+(t-from)/R); P.nodes.push(nd); lastT=Math.max(lastT,t);
+        const id=INST[k].id, w=start+(t-from)/R; if(id==='hihat'||id==='pedal'){ choke(open,w); open=null; }
+        const nd=strike(ctx,P.gDrum,k,v,w,vel(G,k)); P.nodes.push(nd); if(id==='hihat'&&v===2) open=nd; lastT=Math.max(lastT,t);
       }
     }
   }
@@ -1759,6 +1803,8 @@ $('#speed').addEventListener('change',e=>setSpeed(e.target.value));
 const metDim=()=>{ $('#rowMet').style.opacity=($('#optMet').checked||$('#optCount').checked)?'':'.55'; };   // 메트로놈·카운트인이 같은 음량을 쓴다
 $('#optMet').addEventListener('change',()=>{ metDim(); if(P.playing) playFrom(P.pos); });
 $('#optCount').addEventListener('change',metDim);
+try{ if(localStorage.getItem('dsm-kit')==='synth') $('#drumKit').value='synth'; }catch(e){}
+$('#drumKit').addEventListener('change',()=>{ try{ localStorage.setItem('dsm-kit',$('#drumKit').value); }catch(e){} if(P.playing) playFrom(P.pos); });
 $('#rowMet').style.opacity='.55';
 $('#optLoop').addEventListener('change',loopChanged);
 ['#loopFrom','#loopTo'].forEach(s=>$(s).addEventListener('change',()=>{ $('#optLoop').checked=true; loopChanged(); }));

@@ -8,6 +8,7 @@
 - **AI 채보**(기본 켜짐): 드럼 채보 모델 ADTOF로 킥·스네어·하이햇·탐·심벌을 찾습니다. 실제 연주곡 6곡 시험에서 전체 점수가 72점에서 94점으로 올랐습니다. 이 모델은 비영리 용도로만 쓸 수 있습니다.
 - **정밀 박 추적**(기본 켜짐): Beat This! 작은 모델로 박과 마디 첫 박을 찾습니다. 드럼이 있는 GTZAN 400곡 시험에서 박 정확도가 83.7점에서 89.1점으로 올랐습니다. 처음 한 번 모델과 실행기(약 25MB)를 내려받고, 그래픽 카드(WebGPU)가 있으면 몇 초, 없으면 CPU로 수십 초 걸립니다.
 - 마디를 눌러 고치고, 원곡과 겹쳐 들으며 확인할 수 있습니다. **반복 재생**을 켜면 원하는 마디 구간(또는 편집 중인 한 마디)만 계속 들을 수 있습니다. **재생 속도**(50~125%)를 낮추면 원곡 음높이는 그대로 두고 느리게 들을 수 있습니다. **메트로놈**을 켜면 박마다 딸깍 소리(마디 첫 박은 높은 소리)가 함께 납니다. **카운트인**을 켜면 재생 전에 한 마디(4박)를 먼저 세어 줍니다.
+- 채보 드럼은 **실제 드럼** 녹음으로 재생하고, AI 채보 결과가 있으면 작게 친 타격은 작게 냅니다. **드럼 소리**에서 합성음으로 바꿀 수 있습니다.
 - A4 PDF 다운로드, 인쇄, MIDI 내보내기를 지원합니다.
 - 분석한 곡은 **최근 분석** 목록에 저장되어, 누르면 악보가 바로 열리고 원곡도 들을 수 있습니다(기기별 저장, 최대 20곡).
 - 음악 파일은 서버로 전송되지 않고 사용자의 브라우저 안에서만 처리됩니다.
@@ -49,5 +50,7 @@ PC에 설치해서 쓰는 버전입니다. 학습된 모델(ADTOF, Beat This!)�
 - AI 채보와 딥러닝 버전의 탐과 심벌은 없는 것을 잡는 경우가 많으니 감도를 낮추거나 편집기에서 고쳐 주세요.
 
 ## 라이선스
+
+실제 드럼 소리(`sounds/drumkit.js`)는 [Virtuosity Drums](https://github.com/sfzinstruments/virtuosity_drums)(Versilian Studios, 연주 Austin McMahon, CC0 1.0)의 녹음 일부를 골라 섞고 다듬은 것입니다.
 
 이 저장소의 코드는 [MIT](LICENSE) 라이선스입니다. 모델에는 적용되지 않습니다. [ADTOF](https://github.com/MZehren/ADTOF) 모델은 CC BY-NC-SA 4.0(출처 표시, 비영리, 같은 조건으로 공유)이라 상업적으로 쓸 수 없습니다. 웹 버전의 `models/adtof_cnn.onnx`와 `models/adtof_rnn.onnx`는 [ADTOF-pytorch](https://github.com/xavriley/ADTOF-pytorch)의 가중치를 변환한 것으로, 같은 조건이 적용됩니다([안내](models/LICENSE-ADTOF.txt)). 스네어 판별식 `models/snare.json`과 오픈 하이햇 판별식 `models/openhat.json`도 비영리 자료로 학습해 같은 CC BY-NC-SA 4.0입니다. [Beat This!](https://github.com/CPJKU/beat_this)는 MIT이며(웹 버전의 `models/beat_this_small.onnx`는 그 small0 체크포인트를 변환한 것입니다), ADTOF-pytorch의 코드에는 아직 라이선스 파일이 없습니다.
