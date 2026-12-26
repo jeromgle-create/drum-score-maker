@@ -536,7 +536,12 @@ async function monoAt(buffer, sr){
 /* → act[5][T] (킥·스네어·탐·하이햇·심벌 확률, 100fps) */
 async function adActivations(x, prog){
   await adSession();
-  const {spect,T,nb}=await adSpect(x, p=>prog&&prog(p*0.4)), C=1000, O=8; let feat=null, nf=0;
+  const {spect,T,nb}=await adSpect(x, p=>prog&&prog(p*0.4)), act=await adRun(spect,T,nb,prog);
+  act.spect=spect; act.nb=nb;
+  return act;
+}
+async function adRun(spect, T, nb, prog){
+  const C=1000, O=8; let feat=null, nf=0;
   for(let st=0;st<T;st+=C){
     const a=Math.max(0,st-O), e=Math.min(T,st+C), b=Math.min(T,e+O);
     const o=(await AD.cnn.run({spect:new ort.Tensor('float32',spect.slice(a*nb,b*nb),[1,b-a,nb,1])})).feat;
@@ -547,7 +552,6 @@ async function adActivations(x, prog){
   const o=(await AD.rnn.run({feat:new ort.Tensor('float32',feat,[1,T,nf])})).act.data, act=[];
   for(let k=0;k<5;k++){ const a=new Float32Array(T); for(let t=0;t<T;t++) a[t]=o[t*5+k]; act.push(a); }
   if(prog) prog(1);
-  act.spect=spect; act.nb=nb;
   return act;
 }
 /* 탐이 울린 곳의 60~450Hz 최강 주파수 (Python 엔진의 tom_pitch_track과 같음, 필요한 프레임만) */
@@ -572,6 +576,19 @@ function adOpenHat(A, T){
   }
   return o;
 }
+/* 스네어 판별식(랜덤 포레스트 40그루, models/snare.json). python/drumscore.py의 snare_track과 같은 계산이어야 한다.
+   음량을 4배로 키워 한 번 더 들으면 작은 타격이 드러난다. 두 결과의 다섯 악기 활성값으로 후보마다 스네어일 확률을 구한다. */
+async function adSnareAI(act, spect, nb, prog){
+  if(!AD.sn){ const r=await fetch(AD.dir+'snare.json'); if(!r.ok) throw new Error('판별식 파일 없음 '+r.status); AD.sn=await r.json(); }
+  const {gain,cand,trees}=AD.sn, T=act[0].length, x=new Float32Array(spect.length); for(let i=0;i<x.length;i++) x[i]=Math.log10(1+gain*(Math.pow(10,spect[i])-1));
+  const a2=await adRun(x,T,nb,prog), av=act[1].map((v,i)=>(v+a2[1][i])/2), out=new Float32Array(T);
+  for(const {i} of pickAct(av,cand,100)){
+    const f=[]; for(const a of [act,a2]) for(let k=0;k<5;k++){ let m=0; for(let j=Math.max(0,i-2);j<=Math.min(T-1,i+2);j++) if(a[k][j]>m) m=a[k][j]; f.push(m); }
+    out[i]=adForest(trees,f);
+  }
+  return out;
+}
+function adForest(trees, f){ let p=0; for(const t of trees){ let n=t[0]; while(n.length>1) n=t[f[n[0]]<=n[1]?n[2]:n[3]]; p+=n[0]; } return p/trees.length; }
 /* 오픈 하이햇 판별식(랜덤 포레스트 40그루, models/openhat.json). python/drumscore.py의 open_hat_track과 같은 계산이어야 한다.
    특징: 6~10kHz·10kHz 이상 두 대역의 [타격 크기, 뒤 50·80·120·170ms 잔향, 80ms 잔향 비율] + 다음 하이햇까지 간격 + 타격 뒤·타격 순간의 활성값 */
 async function adOpenHatAI(act, spect, nb){
@@ -590,8 +607,7 @@ async function adOpenHatAI(act, spect, nb){
     f.push(Math.log(Math.min(nx==null?100:nx-i,60)));
     for(const k of [0,1,3,4]) f.push(mx(act[k],Math.min(T-1,i+4),i+12));
     for(const k of [0,1,3,4]) f.push(mx(act[k],i-2,i+3));
-    let p=0; for(const t of trees){ let n=t[0]; while(n.length>1) n=t[f[n[0]]<=n[1]?n[2]:n[3]]; p+=n[0]; }
-    if(p/trees.length>=thr) for(let k=Math.max(0,i-1);k<=Math.min(T-1,i+1);k++) o[k]=1;   // 1바이트로 저장한 뒤 정점이 한 칸 옮겨져도 맞게
+    if(adForest(trees,f)>=thr) for(let k=Math.max(0,i-1);k<=Math.min(T-1,i+1);k++) o[k]=1;   // 1바이트로 저장한 뒤 정점이 한 칸 옮겨져도 맞게
   }
   return o;
 }
@@ -780,7 +796,8 @@ function detectAI(){
   const th=(k,sens)=>clamp(A.thr[k]*Math.pow(2,(50-sens)/25), 0.03, 0.95);   // 감도 50 = 모델 기본 임계값
   const out={kick:[],snare:[],hihat:[],crash:[],ride:[],tom1:[],tom2:[],tom3:[]};
   out.kick =pickAct(A.act[0], th(0,s.kick), fps);
-  out.snare=pickAct(A.act[1], th(1,s.snare), fps);
+  if(A.snareP){ const t=clamp(0.5*Math.pow(2,(50-s.snare)/25), 0.03, 0.95); A.snareP.forEach((p,i)=>{ if(p>=t) out.snare.push({i,t:i/fps,s:p}); }); }   // 판별식 확률 (50 = 절반)
+  else out.snare=pickAct(A.act[1], th(1,s.snare), fps);
   out.hihat=pickAct(A.act[3], th(3,s.hihat), fps); if(A.open) for(const c of out.hihat) c.open=!!A.open[c.i];
   // 탐: 곡 안에서 음높이 무리(최대 3개)로 나눠 하이/미드/플로어 탐
   const toms=pickAct(A.act[2], th(2,s.tom), fps);
@@ -1452,7 +1469,7 @@ async function runAnalysis(){
     S.bpm=estimateTempo(S.an.env,S.an.fps); S.btDown=null;
     let bb=null, act=null, x44=null;
     if(ai){
-      try{ busy('AI 채보 준비 중…',60); await yieldUI(); let src=S.audio; if(H.bytes && !S.isDemo) try{ src=await new OfflineAudioContext(1,1,44100).decodeAudioData(H.bytes.slice(0)); }catch(e){}   /* 48kHz를 거치지 않게 원본에서 바로 44.1kHz로 */ x44=await monoAt(src,44100); act=await adActivations(x44, p=>busy('AI 채보 중…',60+Math.round(p*32))); }
+      try{ busy('AI 채보 준비 중…',60); await yieldUI(); let src=S.audio; if(H.bytes && !S.isDemo) try{ src=await new OfflineAudioContext(1,1,44100).decodeAudioData(H.bytes.slice(0)); }catch(e){}   /* 48kHz를 거치지 않게 원본에서 바로 44.1kHz로 */ x44=await monoAt(src,44100); act=await adActivations(x44, p=>busy('AI 채보 중…',60+Math.round(p*20))); }
       catch(e){ console.warn('AI 채보를 쓰지 못해 기본 방식으로 분석합니다.',e); act=null; }
     }
     if($('#optBT').checked && !HOSTED){
@@ -1466,9 +1483,10 @@ async function runAnalysis(){
     S.an.x=null;
     if(act){   // Python 딥러닝 버전과 같은 형식으로 만들어 같은 길로 처리
       const info=$('#fileInfo').innerHTML, demo=S.isDemo, truth=S.truth, down=S.btDown||[], beats=S.beats.filter(t=>t>=0&&t<=S.an.duration), raw=S.btDown?bb.beats:[];
-      let oh; try{ oh=await adOpenHatAI(act,act.spect,act.nb); }catch(e){ console.warn('오픈 하이햇 판별식을 쓰지 못해 여운 규칙으로 표시합니다.',e); oh=adOpenHat(S.an,act[0].length); } act.spect=null;
+      let oh; try{ oh=await adOpenHatAI(act,act.spect,act.nb); }catch(e){ console.warn('오픈 하이햇 판별식을 쓰지 못해 여운 규칙으로 표시합니다.',e); oh=adOpenHat(S.an,act[0].length); } 
+      let sn=null; try{ sn=await adSnareAI(act,act.spect,act.nb,p=>busy('스네어 다시 확인 중…',92+Math.round(p*4))); }catch(e){ console.warn('스네어 판별식을 쓰지 못해 모델 결과를 그대로 씁니다.',e); } act.spect=null;
       const pj={format:'drumscore-project', version:1, engine:{drums:'ADTOF (브라우저)', beats:S.btDown?'Beat This! small0':'기본 방식'}, title:S.set.title, audioName:S.name, duration:S.an.duration, fps:100, defaultThresholds:AD.thr,
-        act:act.map(a=>encodeU8(a,255)), tomF:encodeU8(adTomPitch(x44,act[2]),0.5), openHat:encodeU8(oh,1), beats:Array.from(beats), downbeats:down, meter:meterOf(raw,down)};
+        act:act.map(a=>encodeU8(a,255)), tomF:encodeU8(adTomPitch(x44,act[2]),0.5), openHat:encodeU8(oh,1), ...(sn?{snareP:encodeU8(sn,255)}:{}), beats:Array.from(beats), downbeats:down, meter:meterOf(raw,down)};
       const bpm=S.bpm, grid=S.beats; setupProject(pj, S.audio); H.pj=pj; S.bpm=bpm; S.beats=grid; S.isDemo=demo; S.truth=truth;
       $('#fileInfo').innerHTML=info+(pj.meter && pj.meter!==4?`<br><span style="color:#e8590c">감지된 박자 ${pj.meter}/4 — 악보는 4/4로 표기됩니다.</span>`:'');
     } else H.pj=null;
@@ -1512,7 +1530,7 @@ function setupProject(pj, audioBuf){
   const fps=pj.fps||100, act=pj.act.map(b=>decodeU8(b,1/255)), T=act[0].length;
   const env=new Float32Array(T); for(let t=0;t<T;t++) env[t]=act[0][t]+act[1][t]+0.6*act[3][t]+0.5*act[2][t]+0.5*act[4][t];
   const duration=pj.duration||T/fps;
-  S.ai={fps, act, thr:pj.defaultThresholds||[0.22,0.24,0.32,0.22,0.30], tomF:decodeU8(pj.tomF||'',2), open:pj.openHat?decodeU8(pj.openHat,1):null, downbeats:pj.downbeats||[], meter:pj.meter, engine:pj.engine||{}};
+  S.ai={fps, act, thr:pj.defaultThresholds||[0.22,0.24,0.32,0.22,0.30], tomF:decodeU8(pj.tomF||'',2), open:pj.openHat?decodeU8(pj.openHat,1):null, snareP:pj.snareP?decodeU8(pj.snareP,1/255):null, downbeats:pj.downbeats||[], meter:pj.meter, engine:pj.engine||{}};
   S.an={env, fps, n:T, ft:i=>i/fps, duration};
   S.audio=audioBuf||null; S.isDemo=false; S.truth=null; S.name=pj.audioName||'';
   S.set.title=pj.title||'드럼 악보';
