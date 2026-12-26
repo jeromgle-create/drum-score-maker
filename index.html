@@ -492,7 +492,7 @@ async function btTrack(x, prog){
 /* AI 채보: ADTOF Frame_RNN (Zehren 외, CC BY-NC-SA 4.0)을 브라우저에서 실행.
    입력은 44100Hz 모노, 100fps. 창 2048(np.hanning, 대칭)·간격 441·가운데 정렬(0 채움), madmom식 로그 필터뱅크 84밴드, log10(1+x).
    CNN은 조각(앞뒤 8프레임 겹침)으로, 양방향 GRU는 곡 전체를 한 번에 돌려야 원본과 같다. */
-const AD={dir:'models/', cnn:null, rnn:null, thr:[0.22,0.24,0.32,0.22,0.30]};
+const AD={dir:'models/', cnn:null, rnn:null, thr:[0.22,0.24,0.40,0.22,0.30]};   // 탐은 논문값 0.32에서 올림(없는 탐이 절반으로 줄어듦)
 function adFilters(){
   if(adFilters.v) return adFilters.v;
   const N=2048, sr=44100, nb=N/2, bins=[]; let last=-1;
