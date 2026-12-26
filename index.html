@@ -497,6 +497,7 @@ function adFilters(){
   if(adFilters.v) return adFilters.v;
   const N=2048, sr=44100, nb=N/2, bins=[]; let last=-1;
   for(let f=20, q=Math.pow(2,1/12); f<=20000*(1+1e-12); f*=q){ const b=Math.min(nb-1, Math.ceil(f*N/sr-0.5)); if(b>last){ bins.push(b); last=b; } }
+  adFilters.cf=bins.slice(1,-1).map(b=>b*sr/N);
   const out=[];
   for(let i=0;i+2<bins.length;i++){
     const l=bins[i], c=bins[i+1], r=bins[i+2], w=[];
@@ -546,6 +547,7 @@ async function adActivations(x, prog){
   const o=(await AD.rnn.run({feat:new ort.Tensor('float32',feat,[1,T,nf])})).act.data, act=[];
   for(let k=0;k<5;k++){ const a=new Float32Array(T); for(let t=0;t<T;t++) a[t]=o[t*5+k]; act.push(a); }
   if(prog) prog(1);
+  act.spect=spect; act.nb=nb;
   return act;
 }
 /* 탐이 울린 곳의 60~450Hz 최강 주파수 (Python 엔진의 tom_pitch_track과 같음, 필요한 프레임만) */
@@ -567,6 +569,29 @@ function adOpenHat(A, T){
     t=b; if(t<0||t>=n) continue;
     let pk=0, lo=Infinity, s=0, c=0; for(let u=t;u<=Math.min(n-1,t+3);u++) pk=Math.max(pk,e[u]); for(let u=t+6;u<=Math.min(n-1,t+13);u++) lo=Math.min(lo,e[u]); for(let u=Math.max(0,t-8);u<=t-3;u++){ s+=e[u]; c++; }
     if(isFinite(lo) && lo>0.6*pk && pk>1.5*(c?s/c:0)+1e-6) o[i]=1;
+  }
+  return o;
+}
+/* 오픈 하이햇 판별식(랜덤 포레스트 40그루, models/openhat.json). python/drumscore.py의 open_hat_track과 같은 계산이어야 한다.
+   특징: 6~10kHz·10kHz 이상 두 대역의 [타격 크기, 뒤 50·80·120·170ms 잔향, 80ms 잔향 비율] + 다음 하이햇까지 간격 + 타격 뒤·타격 순간의 활성값 */
+async function adOpenHatAI(act, spect, nb){
+  if(!AD.oh){ const r=await fetch(AD.dir+'openhat.json'); if(!r.ok) throw new Error('판별식 파일 없음 '+r.status); AD.oh=await r.json(); }
+  const T=act[0].length, o=new Uint8Array(T), cf=adFilters.cf, {trees,thr}=AD.oh, LAG=[[5,8],[8,11],[12,16],[17,22]];
+  const E=[[6000,10000],[10000,20001]].map(([a,b])=>{ const e=new Float32Array(T), ix=[]; cf.forEach((f,k)=>{ if(f>=a&&f<b) ix.push(k); }); for(let t=0;t<T;t++){ let s=0; for(const k of ix) s+=spect[t*nb+k]; e[t]=s/ix.length; } return e; });
+  const mean=(e,a,b)=>{ a=Math.min(T-1,a); b=Math.min(T,b); let s=0; for(let i=a;i<b;i++) s+=e[i]; return s/(b-a); };
+  const mx=(a,lo,hi)=>{ let m=-Infinity; for(let i=Math.max(0,lo);i<Math.min(T,hi);i++) if(a[i]>m) m=a[i]; return m; };
+  const base=pickAct(act[3], AD.thr[3], 100).map(c=>c.i), all=pickAct(act[3], AD.thr[3]/4, 100).map(c=>c.i);   // 감도를 최대로 올렸을 때의 후보까지 계산
+  for(const i of all){
+    const nx=base.find(j=>j>i), f=[];
+    for(const e of E){
+      let pre=Infinity; for(let k=Math.max(0,i-5);k<Math.max(1,i-1);k++) pre=Math.min(pre,e[k]);
+      const on=mx(e,i,i+4)-pre; f.push(on); for(const [a,b] of LAG) f.push(mean(e,i+a,i+b)-pre); f.push((mean(e,i+8,i+11)-pre)/(on+0.03));
+    }
+    f.push(Math.log(Math.min(nx==null?100:nx-i,60)));
+    for(const k of [0,1,3,4]) f.push(mx(act[k],Math.min(T-1,i+4),i+12));
+    for(const k of [0,1,3,4]) f.push(mx(act[k],i-2,i+3));
+    let p=0; for(const t of trees){ let n=t[0]; while(n.length>1) n=t[f[n[0]]<=n[1]?n[2]:n[3]]; p+=n[0]; }
+    if(p/trees.length>=thr) for(let k=Math.max(0,i-1);k<=Math.min(T-1,i+1);k++) o[k]=1;   // 1바이트로 저장한 뒤 정점이 한 칸 옮겨져도 맞게
   }
   return o;
 }
@@ -1441,8 +1466,9 @@ async function runAnalysis(){
     S.an.x=null;
     if(act){   // Python 딥러닝 버전과 같은 형식으로 만들어 같은 길로 처리
       const info=$('#fileInfo').innerHTML, demo=S.isDemo, truth=S.truth, down=S.btDown||[], beats=S.beats.filter(t=>t>=0&&t<=S.an.duration), raw=S.btDown?bb.beats:[];
+      let oh; try{ oh=await adOpenHatAI(act,act.spect,act.nb); }catch(e){ console.warn('오픈 하이햇 판별식을 쓰지 못해 여운 규칙으로 표시합니다.',e); oh=adOpenHat(S.an,act[0].length); } act.spect=null;
       const pj={format:'drumscore-project', version:1, engine:{drums:'ADTOF (브라우저)', beats:S.btDown?'Beat This! small0':'기본 방식'}, title:S.set.title, audioName:S.name, duration:S.an.duration, fps:100, defaultThresholds:AD.thr,
-        act:act.map(a=>encodeU8(a,255)), tomF:encodeU8(adTomPitch(x44,act[2]),0.5), openHat:encodeU8(adOpenHat(S.an,act[0].length),1), beats:Array.from(beats), downbeats:down, meter:meterOf(raw,down)};
+        act:act.map(a=>encodeU8(a,255)), tomF:encodeU8(adTomPitch(x44,act[2]),0.5), openHat:encodeU8(oh,1), beats:Array.from(beats), downbeats:down, meter:meterOf(raw,down)};
       const bpm=S.bpm, grid=S.beats; setupProject(pj, S.audio); H.pj=pj; S.bpm=bpm; S.beats=grid; S.isDemo=demo; S.truth=truth;
       $('#fileInfo').innerHTML=info+(pj.meter && pj.meter!==4?`<br><span style="color:#e8590c">감지된 박자 ${pj.meter}/4 — 악보는 4/4로 표기됩니다.</span>`:'');
     } else H.pj=null;

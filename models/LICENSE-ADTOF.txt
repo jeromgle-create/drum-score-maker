@@ -12,3 +12,7 @@ https://creativecommons.org/licenses/by-nc-sa/4.0/
 이 저장소 코드의 MIT 라이선스는 이 두 파일에 적용되지 않습니다.
 
 These two files are licensed under CC BY-NC-SA 4.0 (non-commercial), not MIT.
+
+----
+openhat.json: 오픈 하이햇 판별식. ADTOF 모델의 출력과 MDB Drums(Southall 외, 2017, CC BY-NC-SA 4.0),
+STAR Drums 미리보기(Weber 외, 2025)로 학습했으며 CC BY-NC-SA 4.0 조건으로 제공합니다. 음원은 들어 있지 않습니다.
