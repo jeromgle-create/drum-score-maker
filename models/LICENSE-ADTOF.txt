@@ -1,0 +1,14 @@
+adtof_cnn.onnx, adtof_rnn.onnx
+
+ADTOF Frame_RNN 드럼 채보 모델 (Mickaël Zehren, Marco Alunno, Paolo Bientinesi)
+원본: https://github.com/MZehren/ADTOF
+라이선스: Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International (CC BY-NC-SA 4.0)
+https://creativecommons.org/licenses/by-nc-sa/4.0/
+
+바꾼 점: PyTorch 포트(https://github.com/xavriley/ADTOF-pytorch)의 변환 가중치를
+브라우저에서 실행하려고 ONNX 두 파일(CNN, GRU)로 나눠 내보냈습니다. 가중치 값은 바꾸지 않았습니다.
+
+이 두 파일은 상업적으로 쓸 수 없으며, 고쳐서 나눌 때는 같은 라이선스를 적용해야 합니다.
+이 저장소 코드의 MIT 라이선스는 이 두 파일에 적용되지 않습니다.
+
+These two files are licensed under CC BY-NC-SA 4.0 (non-commercial), not MIT.

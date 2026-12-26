@@ -124,6 +124,7 @@ body.editing main{padding-bottom:340px}
     </label>
     <div class="btns g2" style="margin-top:8px"><button id="btnDemo">데모 비트로 체험</button><button id="btnProj" title="Python 딥러닝 엔진이 만든 .drumscore.json">AI 분석 결과 열기</button></div>
     <input type="file" id="projFile" style="position:absolute;left:-9999px;width:1px;height:1px;opacity:0" tabindex="-1" aria-hidden="true">
+    <label class="chk" id="rowAD" title="드럼 채보 모델 ADTOF(CC BY-NC-SA 4.0, 비영리)로 킥·스네어·하이햇·탐·심벌을 찾습니다. 처음 한 번 모델과 실행기를 내려받고, 실패하면 기본 방식으로 분석합니다."><input type="checkbox" id="optAD" checked> AI 채보 (ADTOF 모델)</label>
     <label class="chk" id="rowBT" title="Beat This! 작은 모델(MIT)로 박과 마디 첫 박을 찾습니다. 처음 한 번 모델과 실행기(약 25MB)를 내려받고, 실패하면 기본 방식으로 분석합니다."><input type="checkbox" id="optBT" checked> 정밀 박 추적 (AI 모델)</label>
     <div class="muted" id="fileInfo">파일은 이 컴퓨터의 브라우저 안에서만 분석되며 어디에도 업로드되지 않습니다.</div>
     <div id="histBox" hidden>
@@ -488,6 +489,94 @@ async function btTrack(x, prog){
   return btRun(spect, T, async inp=>(await sess.run({spect:new ort.Tensor('float32',inp,[1,1500,128])})).logits.data, prog);
 }
 
+/* AI 채보: ADTOF Frame_RNN (Zehren 외, CC BY-NC-SA 4.0)을 브라우저에서 실행.
+   입력은 44100Hz 모노, 100fps. 창 2048(np.hanning, 대칭)·간격 441·가운데 정렬(0 채움), madmom식 로그 필터뱅크 84밴드, log10(1+x).
+   CNN은 조각(앞뒤 8프레임 겹침)으로, 양방향 GRU는 곡 전체를 한 번에 돌려야 원본과 같다. */
+const AD={dir:'models/', cnn:null, rnn:null, thr:[0.22,0.24,0.32,0.22,0.30]};
+function adFilters(){
+  if(adFilters.v) return adFilters.v;
+  const N=2048, sr=44100, nb=N/2, bins=[]; let last=-1;
+  for(let f=20, q=Math.pow(2,1/12); f<=20000*(1+1e-12); f*=q){ const b=Math.min(nb-1, Math.ceil(f*N/sr-0.5)); if(b>last){ bins.push(b); last=b; } }
+  const out=[];
+  for(let i=0;i+2<bins.length;i++){
+    const l=bins[i], c=bins[i+1], r=bins[i+2], w=[];
+    if(r-l<2) w.push([l,1]);
+    else { for(let b=l;b<c;b++) w.push([b,(b-l)/(c-l)]); w.push([c,1]); for(let b=c+1;b<Math.min(r,nb);b++) w.push([b,(r-b)/(r-c)]); }
+    const s=w.reduce((a,x)=>a+x[1],0)||1; out.push({k:Int16Array.from(w,x=>x[0]), w:Float64Array.from(w,x=>x[1]/s)});
+  }
+  return adFilters.v=out;
+}
+async function adSpect(x, prog){
+  const N=2048, hop=441, half=N/2, L=x.length, T=1+Math.floor(L/hop), fl=adFilters(), nb=fl.length, fft=makeFFT(N);
+  const win=new Float64Array(N); for(let i=0;i<N;i++) win[i]=0.5-0.5*Math.cos(2*Math.PI*i/(N-1));
+  const re=new Float64Array(N), im=new Float64Array(N), m1=new Float64Array(half), m2=new Float64Array(half), out=new Float32Array(T*nb);
+  for(let t=0;t<T;t+=2){   // 실수 신호 두 프레임을 한 번의 FFT로
+    const a=t*hop-half, b=a+hop;
+    for(let i=0;i<N;i++){ const p=a+i, q=b+i; re[i]=p>=0&&p<L?x[p]*win[i]:0; im[i]=q>=0&&q<L?x[q]*win[i]:0; }
+    fft(re,im);
+    for(let k=0;k<half;k++){ const j=(N-k)%N, ar=re[k]+re[j], ai=im[k]-im[j], br=im[k]+im[j], bi=re[j]-re[k]; m1[k]=Math.sqrt(ar*ar+ai*ai)/2; m2[k]=Math.sqrt(br*br+bi*bi)/2; }
+    for(let f=0;f<nb;f++){ const {k,w}=fl[f]; let u=0, v=0; for(let i=0;i<k.length;i++){ u+=w[i]*m1[k[i]]; v+=w[i]*m2[k[i]]; } out[t*nb+f]=Math.log10(1+u); if(t+1<T) out[(t+1)*nb+f]=Math.log10(1+v); }
+    if((t&2047)===0){ if(prog) prog(t/T); await yieldUI(); }
+  }
+  return {spect:out, T, nb};
+}
+async function adSession(){
+  if(AD.rnn) return;
+  if(location.protocol==='file:') throw new Error('AI 채보를 쓸 수 없는 환경');
+  await btScript(); ort.env.wasm.numThreads=1; ort.env.logLevel='error';
+  const load=async n=>{ const res=await fetch(AD.dir+n); if(!res.ok) throw new Error('모델 파일 없음 '+res.status); return ort.InferenceSession.create(new Uint8Array(await res.arrayBuffer()),{executionProviders:['wasm']}); };
+  AD.cnn=await load('adtof_cnn.onnx'); AD.rnn=await load('adtof_rnn.onnx');
+}
+async function monoAt(buffer, sr){
+  const off=new OfflineAudioContext(1, Math.max(1,Math.ceil(buffer.duration*sr)), sr), src=off.createBufferSource();
+  src.buffer=buffer; src.connect(off.destination); src.start();
+  return (await off.startRendering()).getChannelData(0);
+}
+/* → act[5][T] (킥·스네어·탐·하이햇·심벌 확률, 100fps) */
+async function adActivations(x, prog){
+  await adSession();
+  const {spect,T,nb}=await adSpect(x, p=>prog&&prog(p*0.4)), C=1000, O=8; let feat=null, nf=0;
+  for(let st=0;st<T;st+=C){
+    const a=Math.max(0,st-O), e=Math.min(T,st+C), b=Math.min(T,e+O);
+    const o=(await AD.cnn.run({spect:new ort.Tensor('float32',spect.slice(a*nb,b*nb),[1,b-a,nb,1])})).feat;
+    if(!feat){ nf=o.dims[2]; feat=new Float32Array(T*nf); }
+    feat.set(o.data.subarray((st-a)*nf,(e-a)*nf), st*nf);
+    if(prog) prog(0.4+0.3*e/T); await yieldUI();
+  }
+  const o=(await AD.rnn.run({feat:new ort.Tensor('float32',feat,[1,T,nf])})).act.data, act=[];
+  for(let k=0;k<5;k++){ const a=new Float32Array(T); for(let t=0;t<T;t++) a[t]=o[t*5+k]; act.push(a); }
+  if(prog) prog(1);
+  return act;
+}
+/* 탐이 울린 곳의 60~450Hz 최강 주파수 (Python 엔진의 tom_pitch_track과 같음, 필요한 프레임만) */
+function adTomPitch(x, tom){
+  const N=4096, sr=44100, hop=441, T=tom.length, f=new Float32Array(T), need=new Uint8Array(T), fft=makeFFT(N), re=new Float64Array(N), im=new Float64Array(N), lo=Math.ceil(60*N/sr), hi=Math.floor(450*N/sr);
+  for(let t=0;t<T;t++) if(tom[t]>=0.03) for(let u=t+1;u<=Math.min(T-1,t+8);u++) need[u]=1;
+  for(let t=0;t<T;t++){
+    if(!need[t]) continue; const s=t*hop-N/2;
+    for(let i=0;i<N;i++){ const p=s+i; re[i]=p>=0&&p<x.length?x[p]*(0.5-0.5*Math.cos(2*Math.PI*i/N)):0; im[i]=0; }
+    fft(re,im); let m=-1, b=lo; for(let k=lo;k<=hi;k++){ const v=re[k]*re[k]+im[k]*im[k]; if(v>m){ m=v; b=k; } } f[t]=b*sr/N;
+  }
+  return f;
+}
+/* 오픈 하이햇: 모델은 열림을 구분하지 않으므로 기본 방식의 고역 여운 규칙을 100fps 프레임에 적용 */
+function adOpenHat(A, T){
+  const e=A.eHigh, n=A.n, o=new Uint8Array(T);
+  for(let i=0;i<T;i++){
+    let t=Math.round((i/100-A.ft(0))*A.fps), b=t; for(let u=t-2;u<=t+3;u++) if(u>=0&&u<n&&A.fHat[u]>(A.fHat[b]||0)) b=u;
+    t=b; if(t<0||t>=n) continue;
+    let pk=0, lo=Infinity, s=0, c=0; for(let u=t;u<=Math.min(n-1,t+3);u++) pk=Math.max(pk,e[u]); for(let u=t+6;u<=Math.min(n-1,t+13);u++) lo=Math.min(lo,e[u]); for(let u=Math.max(0,t-8);u<=t-3;u++){ s+=e[u]; c++; }
+    if(isFinite(lo) && lo>0.6*pk && pk>1.5*(c?s/c:0)+1e-6) o[i]=1;
+  }
+  return o;
+}
+function encodeU8(a, scale){ const u=new Uint8Array(a.length); for(let i=0;i<u.length;i++) u[i]=clamp(Math.round(a[i]*scale),0,255); let s=''; for(let i=0;i<u.length;i+=8192) s+=String.fromCharCode.apply(null,u.subarray(i,i+8192)); return btoa(s); }
+function meterOf(beats, down){
+  if(down.length<3||beats.length<8) return null;
+  const c={}; for(let i=1;i<down.length;i++){ const n=beats.filter(b=>b>=down[i-1]-0.03&&b<down[i]-0.03).length; if(n>=1&&n<=12) c[n]=(c[n]||0)+1; }
+  const k=Object.keys(c); return k.length ? +k.reduce((a,b)=>c[b]>c[a]?b:a) : null;
+}
+
 /* 박 추적 (동적계획법, Ellis 2007 방식) */
 function trackBeats(an, bpm){
   const env=an.env, n=env.length, fps=an.fps, P=60*fps/bpm;
@@ -667,7 +756,7 @@ function detectAI(){
   const out={kick:[],snare:[],hihat:[],crash:[],ride:[],tom1:[],tom2:[],tom3:[]};
   out.kick =pickAct(A.act[0], th(0,s.kick), fps);
   out.snare=pickAct(A.act[1], th(1,s.snare), fps);
-  out.hihat=pickAct(A.act[3], th(3,s.hihat), fps);
+  out.hihat=pickAct(A.act[3], th(3,s.hihat), fps); if(A.open) for(const c of out.hihat) c.open=!!A.open[c.i];
   // 탐: 곡 안에서 음높이 무리(최대 3개)로 나눠 하이/미드/플로어 탐
   const toms=pickAct(A.act[2], th(2,s.tom), fps);
   if(toms.length){
@@ -1333,10 +1422,14 @@ function demoReport(){
    ===================================================================== */
 async function runAnalysis(){
   try{
-    S.an=await analyzeAudio(S.audio,(m,p)=>busy(m,p));
-    busy('템포·박 추적 중…',92); await yieldUI();
+    const ai=$('#optAD').checked && !HOSTED; S.an=await analyzeAudio(S.audio,(m,p)=>busy(m,ai?p*0.6:p));
+    busy('템포·박 추적 중…',ai?58:92); await yieldUI();
     S.bpm=estimateTempo(S.an.env,S.an.fps); S.btDown=null;
-    let bb=null;
+    let bb=null, act=null, x44=null;
+    if(ai){
+      try{ busy('AI 채보 준비 중…',60); await yieldUI(); let src=S.audio; if(H.bytes && !S.isDemo) try{ src=await new OfflineAudioContext(1,1,44100).decodeAudioData(H.bytes.slice(0)); }catch(e){}   /* 48kHz를 거치지 않게 원본에서 바로 44.1kHz로 */ x44=await monoAt(src,44100); act=await adActivations(x44, p=>busy('AI 채보 중…',60+Math.round(p*32))); }
+      catch(e){ console.warn('AI 채보를 쓰지 못해 기본 방식으로 분석합니다.',e); act=null; }
+    }
     if($('#optBT').checked && !HOSTED){
       try{ busy('정밀 박 추적 준비 중…',92); await yieldUI(); bb=await btTrack(S.an.x, p=>busy('정밀 박 추적 중…',92+Math.round(p*5))); }
       catch(e){ console.warn('정밀 박 추적을 쓰지 못해 기본 방식으로 분석합니다.',e); }
@@ -1346,7 +1439,14 @@ async function runAnalysis(){
       S.bpm=Math.round(600/ints[ints.length>>1])/10; S.beats=extendBeats(r,S.bpm,S.an.duration); S.btDown=bb.downbeats;
     } else S.beats=trackBeats(S.an,S.bpm);
     S.an.x=null;
-    if(!S.isDemo) $('#fileInfo').insertAdjacentHTML('beforeend',`<br>박 추적: ${S.btDown?'AI 모델(Beat This!)':'기본 방식'}`);
+    if(act){   // Python 딥러닝 버전과 같은 형식으로 만들어 같은 길로 처리
+      const info=$('#fileInfo').innerHTML, demo=S.isDemo, truth=S.truth, down=S.btDown||[], beats=S.beats.filter(t=>t>=0&&t<=S.an.duration), raw=S.btDown?bb.beats:[];
+      const pj={format:'drumscore-project', version:1, engine:{drums:'ADTOF (브라우저)', beats:S.btDown?'Beat This! small0':'기본 방식'}, title:S.set.title, audioName:S.name, duration:S.an.duration, fps:100, defaultThresholds:AD.thr,
+        act:act.map(a=>encodeU8(a,255)), tomF:encodeU8(adTomPitch(x44,act[2]),0.5), openHat:encodeU8(adOpenHat(S.an,act[0].length),1), beats:Array.from(beats), downbeats:down, meter:meterOf(raw,down)};
+      const bpm=S.bpm, grid=S.beats; setupProject(pj, S.audio); H.pj=pj; S.bpm=bpm; S.beats=grid; S.isDemo=demo; S.truth=truth;
+      $('#fileInfo').innerHTML=info+(pj.meter && pj.meter!==4?`<br><span style="color:#e8590c">감지된 박자 ${pj.meter}/4 — 악보는 4/4로 표기됩니다.</span>`:'');
+    } else H.pj=null;
+    if(!S.isDemo) $('#fileInfo').insertAdjacentHTML('beforeend',`<br>채보: ${act?'AI 모델(ADTOF)':'기본 방식'} · 박 추적: ${S.btDown?'AI 모델(Beat This!)':'기본 방식'}`);
     busy('악보 그리는 중…',97); await yieldUI();
     finishAnalysis();
   }catch(e){ console.error(e); toast('분석 중 오류가 발생했습니다: '+e.message, 5000); }
@@ -1386,7 +1486,7 @@ function setupProject(pj, audioBuf){
   const fps=pj.fps||100, act=pj.act.map(b=>decodeU8(b,1/255)), T=act[0].length;
   const env=new Float32Array(T); for(let t=0;t<T;t++) env[t]=act[0][t]+act[1][t]+0.6*act[3][t]+0.5*act[2][t]+0.5*act[4][t];
   const duration=pj.duration||T/fps;
-  S.ai={fps, act, thr:pj.defaultThresholds||[0.22,0.24,0.32,0.22,0.30], tomF:decodeU8(pj.tomF||'',2), downbeats:pj.downbeats||[], meter:pj.meter, engine:pj.engine||{}};
+  S.ai={fps, act, thr:pj.defaultThresholds||[0.22,0.24,0.32,0.22,0.30], tomF:decodeU8(pj.tomF||'',2), open:pj.openHat?decodeU8(pj.openHat,1):null, downbeats:pj.downbeats||[], meter:pj.meter, engine:pj.engine||{}};
   S.an={env, fps, n:T, ft:i=>i/fps, duration};
   S.audio=audioBuf||null; S.isDemo=false; S.truth=null; S.name=pj.audioName||'';
   S.set.title=pj.title||'드럼 악보';
@@ -1632,7 +1732,9 @@ $('#btnPdf').onclick=exportPDF;
 $('#btnPrint').onclick=doPrint;
 try{ const v=localStorage.getItem('dsm-bt'); if(v!=null) $('#optBT').checked=v==='1'; }catch(e){}
 $('#optBT').addEventListener('change',()=>{ try{ localStorage.setItem('dsm-bt',$('#optBT').checked?'1':'0'); }catch(e){} });
-if(HOSTED || location.protocol==='file:') $('#rowBT').hidden=true;   // 모델 파일을 불러올 수 없는 환경
+try{ const v=localStorage.getItem('dsm-ad'); if(v!=null) $('#optAD').checked=v==='1'; }catch(e){}
+$('#optAD').addEventListener('change',()=>{ try{ localStorage.setItem('dsm-ad',$('#optAD').checked?'1':'0'); }catch(e){} });
+if(HOSTED || location.protocol==='file:') $('#rowBT').hidden=$('#rowAD').hidden=true;   // 모델 파일을 불러올 수 없는 환경
 if(HOSTED){ $('#btnPrint').style.display='none'; $('#btnMidi').style.gridColumn='1 / -1'; $('#btnMidi').textContent='MIDI (ZIP)'; $('#hostNote').hidden=false; }
 $('#btnMidi').onclick=exportMIDI;
 
