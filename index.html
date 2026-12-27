@@ -1250,7 +1250,7 @@ function sndId(k,v){ const id=INST[k].id; return id==='hihat'&&v===2?'hihatOpen'
 /* 실제 드럼 소리 (sounds/drumkit.js: 녹음을 이어 붙인 MP3와 위치표). 더블클릭으로 연 파일에서도 읽히도록 스크립트로 불러온다. 없으면 합성음을 쓴다 */
 const KIT={buf:null, map:null, off:0, load:null, bad:false, last:{},
   // 악기별 [소리 묶음, 음높이 배율, 크기]
-  use:{kick:['kick',1,1], snare:['snare',1,0.8], hihat:['hihat',1,0.2], hihatOpen:['hihatOpen',1,0.24], pedal:['pedal',1,0.12], crash:['crash',1,0.5], ride:['ride',1,0.24], tom1:['tomH',1,0.75], tom2:['tomH',0.78,0.8], tom3:['tomL',0.9,0.9]}};
+  use:{kick:['kick',1,1.4], snare:['snare',1,0.8], hihat:['hihat',1,0.2], hihatOpen:['hihatOpen',1,0.24], pedal:['pedal',1,0.12], crash:['crash',1,0.5], ride:['ride',1,0.24], tom1:['tomH',1,0.75], tom2:['tomH',0.78,0.8], tom3:['tomL',0.9,0.9]}};
 function kitOn(){ return $('#drumKit').value==='real'; }
 function loadKit(ctx){
   if(KIT.buf || KIT.bad) return Promise.resolve();
