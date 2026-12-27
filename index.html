@@ -1231,7 +1231,7 @@ async function setSpeed(v){
 function ensureCtx(){
   if(!P.ctx){
     P.ctx=new (window.AudioContext||window.webkitAudioContext)();
-    P.gOrig=P.ctx.createGain(); P.gDrum=P.ctx.createGain(); P.gOrig.connect(P.ctx.destination); P.gDrum.connect(P.ctx.destination);
+    P.gOrig=P.ctx.createGain(); P.gDrum=P.ctx.createGain(); P.gOrig.connect(P.ctx.destination); P.gDrum.connect(softLimit(P.ctx));
     P.gMet=P.ctx.createGain(); P.gMet.connect(P.ctx.destination);
     P.bufs={};
     for(const [id,f] of [['met',1000],['metHi',1600]]){   // 메트로놈 딸깍 소리(짧은 사인파)
@@ -1245,12 +1245,18 @@ function ensureCtx(){
   if(P.ctx.state==='suspended') P.ctx.resume();
   return P.ctx;
 }
+/* 드럼이 한꺼번에 울릴 때 찌그러지지 않게, 0.8을 넘는 순간만 부드럽게 눌러 1을 넘지 않게 한다 */
+function softLimit(ctx){
+  if(P.lim) return P.lim;
+  const c=new Float32Array(8193), T=0.8; for(let i=0;i<c.length;i++){ const x=(i/4096-1)*4, a=Math.abs(x); c[i]=Math.sign(x)*(a<=T?a:T+(1-T)*Math.tanh((a-T)/(1-T))); }
+  const g=ctx.createGain(), w=ctx.createWaveShaper(); g.gain.value=0.25; w.curve=c; g.connect(w); w.connect(ctx.destination); return P.lim=g;
+}
 function applyVolumes(){ if(!P.ctx) return; P.gOrig.gain.value=(+$('#volOrig').value/100)**1.5; P.gDrum.gain.value=(+$('#volDrum').value/100)**1.5; P.gMet.gain.value=(+$('#volMet').value/100)**1.5; }
 function sndId(k,v){ const id=INST[k].id; return id==='hihat'&&v===2?'hihatOpen':id; }
 /* 실제 드럼 소리 (sounds/drumkit.js: 녹음을 이어 붙인 MP3와 위치표). 더블클릭으로 연 파일에서도 읽히도록 스크립트로 불러온다. 없으면 합성음을 쓴다 */
 const KIT={buf:null, map:null, off:0, load:null, bad:false, last:{},
   // 악기별 [소리 묶음, 음높이 배율, 크기]
-  use:{kick:['kick',1,1.4], snare:['snare',1,0.8], hihat:['hihat',1,0.2], hihatOpen:['hihatOpen',1,0.24], pedal:['pedal',1,0.12], crash:['crash',1,0.5], ride:['ride',1,0.24], tom1:['tomH',1,0.75], tom2:['tomH',0.78,0.8], tom3:['tomL',0.9,0.9]}};
+  use:{kick:['kick',1,1.4], snare:['snare',1,1.1], hihat:['hihat',1,0.28], hihatOpen:['hihatOpen',1,0.34], pedal:['pedal',1,0.17], crash:['crash',1,0.5], ride:['ride',1,0.24], tom1:['tomH',1,0.75], tom2:['tomH',0.78,0.8], tom3:['tomL',0.9,0.9]}};
 function kitOn(){ return $('#drumKit').value==='real'; }
 function loadKit(ctx){
   if(KIT.buf || KIT.bad) return Promise.resolve();
@@ -1288,7 +1294,7 @@ function strike(ctx, dest, k, v, when, vel){
   nd.buffer=KIT.buf; nd.playbackRate.value=u[1]; nd.connect(g); g.connect(dest); nd.start(when, KIT.off+at, len); nd.env=g; return nd;
 }
 function choke(nd, when){ if(nd && nd.env){ nd.env.gain.setTargetAtTime(0, when, 0.018); } }   // 하이햇을 닫으면 열린 소리가 멎는다
-function previewSound(k,v){ const ctx=ensureCtx(); if(kitOn()&&!KIT.buf&&!KIT.bad){ loadKit(ctx).then(()=>previewSound(k,v)); return; } if(kitOn()){ const g=ctx.createGain(); g.gain.value=0.8; g.connect(ctx.destination); strike(ctx,g,k,v,ctx.currentTime,0.8); return; } const s=ctx.createBufferSource(); s.buffer=P.bufs[sndId(k,v)]; const g=ctx.createGain(); g.gain.value=0.8; s.connect(g); g.connect(ctx.destination); s.start(); }
+function previewSound(k,v){ const ctx=ensureCtx(); if(kitOn()&&!KIT.buf&&!KIT.bad){ loadKit(ctx).then(()=>previewSound(k,v)); return; } if(kitOn()){ const g=ctx.createGain(); g.gain.value=0.8; g.connect(softLimit(ctx)); strike(ctx,g,k,v,ctx.currentTime,0.8); return; } const s=ctx.createBufferSource(); s.buffer=P.bufs[sndId(k,v)]; const g=ctx.createGain(); g.gain.value=0.8; s.connect(g); g.connect(ctx.destination); s.start(); }
 /* 반복 재생 구간: 켜져 있으면 {a,b(마디 번호, 0부터), ts,te(초)} */
 function loopRange(){
   if(!$('#optLoop').checked || !S.mCount || !S.mTimes) return null;
